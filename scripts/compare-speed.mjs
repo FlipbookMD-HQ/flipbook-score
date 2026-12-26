@@ -19,11 +19,22 @@ const parts = Array.from({ length: 16 }, (_, i) => ({
   id: `p${i}`,
   sound: `s${i % 4}`,
   rhythm: { rule: "euclidean", pulses: 16, steps: 16, rotate: 0, step: 0.5, gate: 1, chance: 1 },
+  from: 0,
+  gain: 1,
+  pan: i / 8 - 1,
   melody: { rule: "markov", order: 1, octaves: 4, octave: i % 2 },
 }));
 const scale = { root: 36, mode: "minor" };
 const json = Buffer.from(
-  JSON.stringify({ seed: 1, duration: DURATION, beatsPerBar: 4, bpm: 60, scale, sounds, parts }),
+  JSON.stringify({
+    seed: 1,
+    duration: DURATION,
+    beatsPerBar: 4,
+    tempo: [{ beat: 0, bpm: 60, curve: "step" }],
+    scale,
+    sounds,
+    parts,
+  }),
 );
 
 const median = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];

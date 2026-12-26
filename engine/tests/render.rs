@@ -26,11 +26,13 @@ const SOUNDS: &str = r#"{"wave":{"kind":"additive","partials":[1,"1/2",0.3],"env
 "hiss":{"kind":"noise","filter":"high","cutoff":5000,"q":1,"envelope":{"attack":0,"decay":0.1,"sustain":0.5,"release":0.5}}}"#;
 
 fn part(id: &str, rhythm: &str, melody: &str) -> String {
-    format!(r#"{{"id":"{id}","sound":"wave","rhythm":{rhythm},"melody":{melody}}}"#)
+    format!(
+        r#"{{"id":"{id}","sound":"wave","from":0,"gain":1,"pan":0,"rhythm":{rhythm},"melody":{melody}}}"#
+    )
 }
 fn score(seed: u32, mode: &str, duration: f64, parts: &str) -> String {
     format!(
-        r#"{{"seed":{seed},"duration":{duration},"beatsPerBar":4,"bpm":120,"scale":{{"root":45,"mode":"{mode}"}},"sounds":{SOUNDS},"parts":[{parts}]}}"#
+        r#"{{"seed":{seed},"duration":{duration},"beatsPerBar":4,"tempo":[{{"beat":0,"bpm":120,"curve":"step"}}],"scale":{{"root":45,"mode":"{mode}"}},"sounds":{SOUNDS},"parts":[{parts}]}}"#
     )
 }
 fn notes(json: &str) -> Vec<Note> {
@@ -164,7 +166,10 @@ fn explains_invalid_scores() {
     assert!(with(r#""steps":16"#, r#""steps":0"#).contains("steps"));
     assert!(with(r#""duration":1"#, r#""duration":61"#).starts_with("duration"));
     assert!(with(r#""duration":1"#, r#""duration":0"#).starts_with("duration"));
-    assert!(with(r#""bpm":120"#, r#""bpm":0"#).starts_with("bpm"));
+    assert!(with(r#""bpm":120"#, r#""bpm":0"#).starts_with("tempo[0].bpm"));
+    assert!(with(r#"[{"beat":0"#, r#"[{"beat":1"#).contains("beat 0"));
+    assert!(with(r#""from":0"#, r#""from":4,"to":4"#).contains("after from"));
+    assert!(with(r#""pan":0"#, r#""pan":2"#).contains("pan"));
     assert!(with("markov", "random").contains("random"));
     assert!(with(r#""octaves":2"#, r#""octaves":0"#).contains("octaves"));
 }
@@ -223,4 +228,93 @@ fn refuses_missing_sounds_and_too_much_work() {
         .unwrap()
         .message
         .contains("too heavy"));
+}
+
+const HELD: &str = r#"{"rule":"steps","pattern":"x","step":1,"gate":1,"chance":1}"#;
+const RISE: &str = r#"[{"beat":0,"bpm":60,"curve":"step"},{"beat":8,"bpm":120,"curve":"linear"}]"#;
+const STEADY: &str = r#"[{"beat":0,"bpm":120,"curve":"step"}]"#;
+
+#[test]
+fn every_part_follows_a_tempo_change() {
+    let slow = HELD.replace(r#""step":1"#, r#""step":2"#);
+    let parts = format!(
+        "{},{}",
+        part("a", HELD, RULES[0]),
+        part("b", &slow, RULES[1])
+    );
+    let found = notes(&score(1, "minor", 15.0, &parts).replace(STEADY, RISE));
+    let times = |id: &str| -> Vec<&Note> { found.iter().filter(|n| n.part == id).collect() };
+    let (a, b) = (times("a"), times("b"));
+    assert!(b.len() > 8);
+    for (i, note) in b.iter().enumerate() {
+        assert_eq!(note.time, a[i * 2].time, "both parts use the same clock");
+    }
+    // Beat 8 is at 8 · ln 2 seconds, and a held note ends exactly where the next one starts.
+    assert!((a[8].time - 8.0 * 2f64.ln()).abs() < 1e-9);
+    for pair in a.windows(2) {
+        assert!((pair[0].time + pair[0].duration - pair[1].time).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn sections_start_and_stop_on_their_beats() {
+    let section = part("a", HELD, RULES[0]).replace(r#""from":0"#, r#""from":4,"to":8"#);
+    let found = notes(&score(1, "minor", 10.0, &section));
+    let times: Vec<f64> = found.iter().map(|n| n.time).collect();
+    assert_eq!(times, [2.0, 2.5, 3.0, 3.5]);
+    let late = section.replace(r#""from":4,"to":8"#, r#""from":99"#);
+    assert!(notes(&score(1, "minor", 10.0, &late)).is_empty());
+}
+
+#[test]
+fn gain_and_pan_place_a_part() {
+    let peaks = |pan: f64, gain: f64| {
+        let placed = part("a", HELD, RULES[0]).replace(
+            r#""gain":1,"pan":0"#,
+            &format!(r#""gain":{gain},"pan":{pan}"#),
+        );
+        let audio = render(score(1, "minor", 1.0, &placed).as_bytes())
+            .unwrap()
+            .audio;
+        let peak = |side: &[f32]| {
+            side.iter()
+                .fold(0.0f64, |max, v| max.max(f64::from(v.abs())))
+        };
+        (peak(&audio.left), peak(&audio.right))
+    };
+    let (left, right) = peaks(0.0, 1.0);
+    assert_eq!(left, right);
+    let half = peaks(0.0, 0.5);
+    assert!((half.0 / left - 0.5).abs() < 1e-6);
+    let (l, r) = peaks(-1.0, 1.0);
+    assert!(r < 1e-9 && (l / left - 2f64.sqrt()).abs() < 1e-6);
+    let (l, r) = peaks(0.4, 1.0);
+    assert!(r > l && ((l * l + r * r) / (2.0 * left * left) - 1.0).abs() < 1e-6);
+    assert_eq!(peaks(0.0, 0.0), (0.0, 0.0));
+}
+
+#[test]
+fn notes_past_the_end_fade_out_and_are_reported() {
+    let ring = SOUNDS.replace(r#""release":0.5"#, r#""release":2"#);
+    let play = |to: &str| {
+        let hiss = part("a", HELD, RULES[0]).replace("wave", "hiss");
+        let json = score(
+            1,
+            "minor",
+            4.0,
+            &hiss.replace(r#""from":0"#, &format!(r#""from":0{to}"#)),
+        );
+        render(json.replace(SOUNDS, &ring).as_bytes())
+            .unwrap()
+            .audio
+    };
+    let cut = play("");
+    assert_eq!(cut.trimmed, ["a"]);
+    assert_eq!(cut.left.len(), 4 * SAMPLE_RATE);
+    let peak = |sound: &[f32]| sound.iter().fold(0.0f32, |max, v| max.max(v.abs()));
+    assert!(cut.left[cut.left.len() - 1].abs() < 1e-9);
+    assert!(peak(&cut.left[cut.left.len() - 480..]) < 0.01);
+    assert!(peak(&cut.left[cut.left.len() - 24_000..]) > 0.05);
+    // Ending the part at beat 4, 2 seconds, leaves room for the release.
+    assert!(play(r#","to":4"#).trimmed.is_empty());
 }

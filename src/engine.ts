@@ -67,16 +67,42 @@ export async function checkFormulas(formulas: string[]) {
   return (await call("score_formulas", formulas)).answer as (Pick<Issue, "message" | "hint"> | null)[];
 }
 
+interface Answer {
+  notes: Note[];
+  /** How much a mix that was too loud was turned down, or 1. */
+  gain: number;
+  /** Parts with notes that still sounded at the end. */
+  trimmed: string[];
+  /** The beat where the track ends. */
+  beats: number;
+}
+
 /** Turns a score into notes and stereo audio. Reads and writes no project files. */
 export async function renderScore(score: Score, { signal }: { signal?: AbortSignal } = {}): Promise<Track> {
   signal?.throwIfAborted();
   const { answer, left, right } = await call("score_render", score);
-  const { notes, gain } = answer as { notes: Note[]; gain: number };
+  const { notes, gain, trimmed, beats } = answer as Answer;
   const warnings: Issue[] = [];
   if (gain < 1) {
     const message = `The mix was ${(-20 * Math.log10(gain)).toFixed(1)} dB too loud and was turned down.`;
-    const hint = "It is not distorted. For more control, lower the partials or play fewer notes at once.";
+    const hint = "It is not distorted. For more control, lower the gain of some parts.";
     warnings.push({ code: "LEVEL_REDUCED", message, hint });
+  }
+  const end = beats.toFixed(1).replace(/\.0$/, "");
+  for (const { id, from, to = 0 } of score.parts) {
+    if (Math.max(from, to) <= beats + 1e-6) continue;
+    const message = `The part ${JSON.stringify(id)} runs past the end of the track, at beat ${end}.`;
+    warnings.push({
+      code: "NOTES_TRIMMED",
+      message,
+      hint: "Make the duration longer, or use smaller beats.",
+    });
+  }
+  if (trimmed.length) {
+    const names = trimmed.map((id) => JSON.stringify(id)).join(", ");
+    const message = `Notes still sounded when the track ended and were faded out, in: ${names}.`;
+    const hint = `To let them ring, stop these parts before beat ${end} with "to", or make the duration longer.`;
+    warnings.push({ code: "NOTES_TRIMMED", message, hint });
   }
   return { sampleRate: SAMPLE_RATE, left, right, notes, warnings };
 }

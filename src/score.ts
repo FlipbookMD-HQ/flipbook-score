@@ -66,12 +66,26 @@ export type Sound = {
   | { kind: "noise"; filter: (typeof FILTERS)[number]; cutoff: Value; q: number }
 );
 
+/** A linear point is reached gradually from the point before it. */
+export interface TempoPoint {
+  beat: number;
+  bpm: number;
+  curve: "step" | "linear";
+}
+
 export interface Part {
   id: string;
   /** A name in `sounds`. */
   sound: string;
   rhythm: Rhythm;
   melody: Melody;
+  /** The beats where the part starts and stops. Without `to`, it plays until the track ends. */
+  from: number;
+  to?: number;
+  /** Volume; 1 changes nothing. */
+  gain: number;
+  /** From -1, left, to 1, right. */
+  pan: number;
 }
 
 /** A checked score with every default filled in. Pitches are MIDI note numbers. */
@@ -80,7 +94,7 @@ export interface Score {
   /** Seconds. */
   duration: number;
   beatsPerBar: number;
-  bpm: number;
+  tempo: TempoPoint[];
   scale: { root: number; mode: Mode };
   sounds: Record<string, Sound>;
   parts: Part[];
@@ -354,10 +368,10 @@ async function readSounds(from: Fields, reader: FieldReader) {
   return { sounds, names };
 }
 
-function readParts(from: Fields, sounds: readonly string[], reader: FieldReader): Part[] {
+function readParts(score: Fields, sounds: readonly string[], reader: FieldReader): Part[] {
   const parts: Part[] = [];
-  const values = reader.array(from, "parts", []);
-  if (!values.length && (from.parts === undefined || Array.isArray(from.parts))) {
+  const values = reader.array(score, "parts", []);
+  if (!values.length && (score.parts === undefined || Array.isArray(score.parts))) {
     reader.add(
       ["parts"],
       "The score has no parts.",
@@ -369,7 +383,7 @@ function readParts(from: Fields, sounds: readonly string[], reader: FieldReader)
   const ids = new Set<string>();
   for (const [i, value] of values.entries()) {
     const at = ["parts", i];
-    const item = reader.object(value, at, ["id", "sound", "rhythm", "melody"]);
+    const item = reader.object(value, at, ["id", "sound", "rhythm", "melody", "from", "to", "gain", "pan"]);
     if (!item) continue;
     const id = reader.string(item, "id", at, 40, true);
     if (id && !NAME.test(id)) {
@@ -378,27 +392,47 @@ function readParts(from: Fields, sounds: readonly string[], reader: FieldReader)
       reader.add([...at, "id"], `The id ${quote(id)} is used twice.`, "Give each part its own id.");
     }
     if (id) ids.add(id);
+    const from = reader.number(item, "from", at, BEAT) ?? 0;
+    const to = reader.number(item, "to", at, { above: from, max: BEAT.max });
+    const gain = reader.number(item, "gain", at, { min: 0, max: 4 }) ?? 1;
+    const pan = reader.number(item, "pan", at, { min: -1, max: 1 }) ?? 0;
     const sound = reader.choice(item, "sound", at, sounds) ?? BASIC;
     const rhythm = readRhythm(item.rhythm, [...at, "rhythm"], reader);
     const melody = readMelody(item.melody, [...at, "melody"], reader);
-    if (id && rhythm && melody) parts.push({ id, sound, rhythm, melody });
+    if (id && rhythm && melody)
+      parts.push({ id, sound, rhythm, melody, from, gain, pan, ...(to === undefined ? {} : { to }) });
   }
   return parts;
 }
 
-function readTempo(from: Fields, reader: FieldReader): number {
+const BEAT = { min: 0, max: 1000 };
+
+function readTempo(from: Fields, reader: FieldReader): TempoPoint[] {
   const values = reader.array(from, "tempo", []);
-  if (values.length > 1) {
-    reader.add(["tempo", 1], "Tempo changes are not supported yet.", "Use one tempo that starts at beat 0.");
+  if (values.length > 64) reader.add(["tempo"], "The score has too many tempo changes.", "Use at most 64.");
+  const points: TempoPoint[] = [];
+  for (const [i, value] of values.slice(0, 64).entries()) {
+    const at = ["tempo", i];
+    const item = reader.object(value, at, ["beat", "bpm", "curve"]);
+    if (!item) continue;
+    const beat = reader.number(item, "beat", at, BEAT, i > 0) ?? 0;
+    const bpm = reader.number(item, "bpm", at, { min: 20, max: 300 }, true) ?? 120;
+    const curve = reader.choice(item, "curve", at, ["step", "linear"]) ?? "step";
+    const last = points.at(-1);
+    if (i === 0 && beat !== 0) {
+      reader.add([...at, "beat"], "The first tempo must start at beat 0.", "Use: beat: 0");
+    } else if (i === 0 && curve === "linear") {
+      reader.add(
+        [...at, "curve"],
+        "The first tempo has nothing to change from.",
+        "Put the curve on the next tempo.",
+      );
+    } else if (last && item.beat !== undefined && beat <= last.beat) {
+      reader.add([...at, "beat"], "Tempo changes must be in order.", `Use a beat after ${last.beat}.`);
+    }
+    points.push({ beat, bpm, curve });
   }
-  if (!values.length) return 120;
-  const at = ["tempo", 0];
-  const item = reader.object(values[0], at, ["beat", "bpm"]);
-  if (!item) return 120;
-  if (item.beat !== undefined && item.beat !== 0) {
-    reader.add([...at, "beat"], "The first tempo must start at beat 0.", "Use: beat: 0");
-  }
-  return reader.number(item, "bpm", at, { min: 20, max: 300 }, true) ?? 120;
+  return points.length ? points : [{ beat: 0, bpm: 120, curve: "step" }];
 }
 
 export interface LoadedScore {
@@ -481,7 +515,7 @@ export async function loadScore(input: string): Promise<LoadedScore> {
     seed,
     duration,
     beatsPerBar,
-    bpm: readTempo(from, reader),
+    tempo: readTempo(from, reader),
     scale: { root: scaleRoot ?? 0, mode },
     sounds,
     parts: readParts(from, names, reader),

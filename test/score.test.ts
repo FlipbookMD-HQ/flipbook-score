@@ -24,7 +24,7 @@ describe("score files", () => {
       seed: 7,
       duration: 2,
       beatsPerBar: 4,
-      bpm: 120,
+      tempo: [{ beat: 0, bpm: 120, curve: "step" }],
       scale: { root: 57, mode: "minor_pentatonic" },
       sounds: { basic: expect.objectContaining({ kind: "additive" }) },
       parts: [
@@ -33,6 +33,9 @@ describe("score files", () => {
           sound: "basic",
           rhythm: { rule: "euclidean", pulses: 5, steps: 16, rotate: 0, step: 0.25, gate: 0.9, chance: 1 },
           melody: { rule: "markov", order: 1, octaves: 2, octave: 0 },
+          from: 0,
+          gain: 1,
+          pan: 0,
         },
       ],
     });
@@ -105,15 +108,46 @@ describe("score files", () => {
     ["no duration", { duration: "" }, "duration", "more than 0"],
     ["a tempo that is too fast", { head: "tempo: [{ beat: 0, bpm: 301 }]" }, "tempo[0].bpm", "at most 300"],
     [
-      "tempo changes",
-      { head: "tempo: [{ beat: 0, bpm: 90 }, { beat: 4, bpm: 120 }]" },
-      "tempo[1]",
-      "one tempo",
+      "a tempo out of order",
+      { head: "tempo: [{ beat: 0, bpm: 90 }, { beat: 0, bpm: 95 }]" },
+      "tempo[1].beat",
+      "after 0",
+    ],
+    ["a late first tempo", { head: "tempo: [{ beat: 2, bpm: 90 }]" }, "tempo[0].beat", "beat: 0"],
+    [
+      "a curve with no start",
+      { head: "tempo: [{ bpm: 90, curve: linear }]" },
+      "tempo[0].curve",
+      "next tempo",
+    ],
+    [
+      "a wrong curve",
+      { head: "tempo: [{ bpm: 90 }, { beat: 4, bpm: 95, curve: line }]" },
+      "tempo[1].curve",
+      '"linear"',
     ],
   ])("explains %s", async (_name, change, at, hint) => {
     const [issue] = await issues(yaml(change));
     expect(issue).toMatchObject({ code: "SCORE_INVALID", path: at });
     expect(issue?.hint).toContain(hint);
+  });
+
+  it("reads tempo changes, sections, gain and pan", async () => {
+    const text = yaml({ head: "tempo: [{ bpm: 90 }, { beat: 4, bpm: 120, curve: linear }]" });
+    const { score } = await load(`${text}    from: 2\n    to: 6.5\n    gain: 0.5\n    pan: -1\n`);
+    expect(score.tempo[1]).toEqual({ beat: 4, bpm: 120, curve: "linear" });
+    expect(score.parts[0]).toMatchObject({ from: 2, to: 6.5, gain: 0.5, pan: -1 });
+  });
+
+  it.each([
+    ["to", "from: 4\n    to: 4", "more than 4"],
+    ["from", "from: -1", "at least 0"],
+    ["gain", "gain: 5", "at most 4"],
+    ["pan", "pan: 1.5", "at most 1"],
+  ])("explains a wrong %s", async (field, lines, hint) => {
+    const found = await issues(`${yaml()}    ${lines}\n`);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ path: `parts[0].${field}`, hint: expect.stringContaining(hint) });
   });
 
   it("enforces ids and the number of parts", async () => {

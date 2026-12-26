@@ -12,15 +12,20 @@ mod render;
 mod rhythm;
 mod score;
 mod sound;
+mod tempo;
 
 pub use error::ScoreError;
 pub use formula::Formula;
 pub use render::{Audio, SAMPLE_RATE};
 pub use score::{Note, Score};
 
+use tempo::Tempo;
+
 pub struct Track {
     pub notes: Vec<Note>,
     pub audio: Audio,
+    /// The beat where the track ends.
+    pub beats: f64,
 }
 
 /// Reads a score from JSON and makes its notes, sorted by time.
@@ -32,13 +37,19 @@ pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
         )
     })?;
     score.check()?;
-    let notes = compose::notes(&score)?;
+    let notes = compose::notes(&score, &Tempo::new(&score.tempo))?;
     Ok((score, notes))
 }
 
 /// Reads a score from JSON and makes its notes and sound.
 pub fn render(json: &[u8]) -> Result<Track, ScoreError> {
     let (score, notes) = compose(json)?;
-    let audio = render::render(&score, &notes)?;
-    Ok(Track { notes, audio })
+    let tempo = Tempo::new(&score.tempo);
+    let audio = render::render(&score, &tempo, &notes)?;
+    let beats = tempo.beat(score.duration);
+    Ok(Track {
+        notes,
+        audio,
+        beats,
+    })
 }

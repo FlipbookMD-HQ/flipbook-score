@@ -3,6 +3,7 @@
 use crate::formula::{Formula, Vars};
 use crate::random::Random;
 use crate::render::{BLOCK, SAMPLE_RATE};
+use crate::tempo::Tempo;
 use crate::ScoreError;
 use serde::Deserialize;
 use std::f64::consts::{PI, TAU};
@@ -158,14 +159,14 @@ pub struct Instrument {
 }
 
 /// The note an instrument plays.
-pub struct Voice {
+pub struct Voice<'a> {
     pub freq: f64,
     pub velocity: f64,
     /// Seconds it is held.
     pub gate: f64,
-    /// Beats from the start of the track, and how fast they pass.
-    pub beat: f64,
-    pub beats_per_second: f64,
+    /// Seconds from the start of the track.
+    pub time: f64,
+    pub tempo: &'a Tempo,
 }
 
 /// Fades a frequency out just below the highest one that digital sound can hold. Anything above
@@ -270,6 +271,11 @@ impl Instrument {
         }
     }
 
+    /// How loud the envelope is, from 0 to 1, `t` seconds into a note.
+    pub fn level(&self, t: f64, gate: f64) -> f64 {
+        self.envelope.level(t, gate)
+    }
+
     /// Adds a note to `out`, which begins with it. Formulas are worked out once per block, and
     /// their values move in a straight line in between.
     pub fn play(
@@ -282,7 +288,7 @@ impl Instrument {
         let last = out.len() as f64 / RATE;
         let vars = |t: f64| Vars {
             t: t.min(last),
-            beat: voice.beat + t.min(last) * voice.beats_per_second,
+            beat: voice.tempo.beat(voice.time + t.min(last)),
             freq: voice.freq,
             velocity: voice.velocity,
         };
@@ -409,6 +415,7 @@ impl Instrument {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::score::{Curve, TempoPoint};
 
     #[test]
     fn sine_is_accurate() {
@@ -428,8 +435,12 @@ mod tests {
             freq,
             velocity: 0.8,
             gate,
-            beat: 0.0,
-            beats_per_second: 2.0,
+            time: 0.0,
+            tempo: &Tempo::new(&[TempoPoint {
+                beat: 0.0,
+                bpm: 120.0,
+                curve: Curve::Step,
+            }]),
         };
         let mut out = vec![0.0; instrument.frames(gate)];
         instrument.play(&voice, 1.0, &mut Random::new(1, "x"), &mut out)?;

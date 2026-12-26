@@ -126,11 +126,41 @@ describe("commands", () => {
   );
 
   it.each(["first", "band", "sounds/additive", "sounds/fm", "sounds/resonator", "sounds/noise"])(
-    "checks the example %s, which needs no turning down",
+    "checks the example %s, which is not too loud",
     async (name) => {
-      expect(await run("check", `examples/${name}.score.yml`)).toMatchObject({ code: 0, err: "" });
+      const { code, err } = await run("check", `examples/${name}.score.yml`);
+      expect(code).toBe(0);
+      expect(err).not.toContain("LEVEL_REDUCED");
     },
   );
+
+  it("makes a finished 15-second track that ends cleanly", async () => {
+    const { score } = await loadScore("examples/track.score.yml");
+    const { left, right, notes, warnings } = await renderScore(score);
+    expect(warnings).toEqual([]);
+    expect([left.length, right.length]).toEqual([15 * 48000, 15 * 48000]);
+    const loudest = (from: number, to: number) =>
+      left.subarray(from * 48000, to * 48000).reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+    expect(loudest(14.99, 15)).toBeLessThan(0.001);
+    expect(loudest(12.9, 13.5)).toBeGreaterThan(0.3);
+    // The bass and the kick share their hits, also while the tempo changes.
+    const times = (id: string) => notes.filter((note) => note.part === id).map((note) => note.time);
+    const kicks = times("kick");
+    expect(times("bass").filter((time) => kicks.includes(time)).length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("tells which parts were cut off by the end", async () => {
+    const base = await score();
+    const part = { ...base.parts[0]!, sound: "held", to: 99 };
+    const held = { ...base.sounds.basic!, envelope: { attack: 0, decay: 0, sustain: 1, release: 1 } };
+    const { warnings } = await renderScore({ ...base, sounds: { held }, parts: [part] });
+    expect(warnings.map(({ code }) => code)).toEqual(["NOTES_TRIMMED", "NOTES_TRIMMED"]);
+    expect(warnings[0]?.message).toBe('The part "lead" runs past the end of the track, at beat 4.');
+    expect(warnings[1]?.message).toContain('in: "lead"');
+    expect((await renderScore({ ...base, sounds: { held }, parts: [{ ...part, to: 2 }] })).warnings).toEqual(
+      [],
+    );
+  });
 
   it("finds a formula that fails while a note plays", async () => {
     const head = 'sounds: { bad: { kind: fm, ratio: 1, index: "1 / t" } }';
@@ -154,7 +184,7 @@ describe("commands", () => {
       err: expect.stringContaining("[LEVEL_REDUCED]"),
     });
     const { left, warnings } = await renderScore((await loadScore(file)).score);
-    expect(warnings).toHaveLength(1);
+    expect(warnings.map(({ code }) => code)).toContain("LEVEL_REDUCED");
     expect(left.reduce((max, v) => Math.max(max, Math.abs(v)), 0)).toBeCloseTo(0.98, 5);
   });
 });
