@@ -3,12 +3,15 @@ use crate::score::{Note, Part, Score};
 use crate::sound::{Instrument, Voice};
 use crate::tempo::Tempo;
 use crate::ScoreError;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_4, SQRT_2};
 
 pub const SAMPLE_RATE: usize = 48_000;
 /// Samples worked on together, small enough to stay in the processor's fastest memory.
 pub const BLOCK: usize = 64;
+/// Energy values per second.
+pub const ENERGY_RATE: usize = 60;
 const LEVEL: f64 = 0.2;
 const LOUDEST: f64 = 0.98;
 /// Seconds that a note cut off by the end of the track takes to fade.
@@ -26,6 +29,16 @@ pub struct Audio {
     pub gain: f64,
     /// The parts with notes that had to be faded out because the track ended.
     pub trimmed: Vec<String>,
+    pub energy: Energy,
+}
+
+/// How strong the sound is over time, from 0 to 1. The mix and each part have their own loudest
+/// moment at 1, so a quiet part can drive an animation too.
+#[derive(Debug, Serialize)]
+pub struct Energy {
+    pub rate: usize,
+    pub mix: Vec<f64>,
+    pub parts: BTreeMap<String, Vec<f64>>,
 }
 
 /// Plays the notes into stereo audio of exactly the score's length.
@@ -35,21 +48,27 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
     for (name, sound) in &score.sounds {
         instruments.insert(name.as_str(), Instrument::new(name, sound)?);
     }
-    let mut parts = BTreeMap::new();
+    let mut channels = Vec::with_capacity(score.parts.len());
     for part in &score.parts {
         let Some(instrument) = instruments.get(part.sound.as_str()) else {
             let message = format!("The part {:?} uses a sound that does not exist.", part.id);
             return Err(ScoreError::score(message, "Add it to sounds."));
         };
-        parts.insert(part.id.as_str(), Channel::new(part, instrument));
+        let own = notes.iter().filter(|note| note.part == part.id).collect();
+        channels.push(Channel::new(part, instrument, own));
     }
 
     let frames = (score.duration * rate).round() as usize;
     let start = |note: &Note| ((note.time * rate).round() as usize).min(frames);
-    let work: f64 = notes
+    let work: f64 = channels
         .iter()
-        .map(|note| {
-            let instrument = parts[note.part.as_str()].instrument;
+        .flat_map(|channel| {
+            channel
+                .notes
+                .iter()
+                .map(move |note| (channel.instrument, note))
+        })
+        .map(|(instrument, note)| {
             let length = instrument.frames(note.duration).min(frames - start(note));
             (length * instrument.waves()) as f64 / rate
         })
@@ -63,49 +82,68 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
 
     let mut left = vec![0.0f64; frames];
     let mut right = vec![0.0f64; frames];
+    let mut own = vec![0.0f64; frames];
     let mut sound = Vec::new();
-    for note in notes {
-        let channel = parts.get_mut(note.part.as_str()).unwrap();
+    let mut trimmed = Vec::new();
+    let mut energy = BTreeMap::new();
+    for channel in &channels {
         let instrument = channel.instrument;
-        let from = start(note);
-        let wanted = from + instrument.frames(note.duration);
-        let end = wanted.min(frames);
-        let voice = Voice {
-            freq: 440.0 * libm::pow(2.0, f64::from(note.pitch - 69) / 12.0),
-            velocity: note.velocity,
-            gate: note.duration,
-            time: note.time,
-            tempo,
+        let mut cut = false;
+        own.fill(0.0);
+        for (index, note) in channel.notes.iter().enumerate() {
+            let from = start(note);
+            let wanted = from + instrument.frames(note.duration);
+            let end = wanted.min(frames);
+            let voice = Voice {
+                freq: 440.0 * libm::pow(2.0, f64::from(note.pitch - 69) / 12.0),
+                velocity: note.velocity,
+                gate: note.duration,
+                time: note.time,
+                tempo,
+            };
+            // Each note gets its own noise.
+            let mut random = Random::new(score.seed, &format!("{}/noise/{index}", note.part));
+            sound.clear();
+            sound.resize(end - from, 0.0);
+            instrument.play(&voice, note.velocity * LEVEL, &mut random, &mut sound)?;
+            if wanted > end {
+                let level = instrument.level((end - from) as f64 / rate, note.duration);
+                cut |= level > AUDIBLE && channel.left + channel.right > 0.0;
+                fade_out(&mut sound);
+            }
+            for (out, value) in own[from..end].iter_mut().zip(&sound) {
+                *out += value;
+            }
+        }
+        if cut {
+            trimmed.push(channel.id.to_string());
+        }
+        for (i, value) in own.iter().enumerate() {
+            left[i] += value * channel.left;
+            right[i] += value * channel.right;
+        }
+        let power = |i: usize| own[i] * own[i];
+        let level = if channel.left + channel.right > 0.0 {
+            strength(frames, power)
+        } else {
+            strength(frames, |_| 0.0)
         };
-        let mut random = Random::new(
-            score.seed,
-            &format!("{}/noise/{}", note.part, channel.played),
-        );
-        channel.played += 1;
-        sound.clear();
-        sound.resize(end - from, 0.0);
-        instrument.play(&voice, note.velocity * LEVEL, &mut random, &mut sound)?;
-        if wanted > end {
-            let level = instrument.level((end - from) as f64 / rate, note.duration);
-            channel.trimmed |= level > AUDIBLE && channel.left + channel.right > 0.0;
-            fade_out(&mut sound);
-        }
-        let out = left[from..end].iter_mut().zip(&mut right[from..end]);
-        for ((l, r), value) in out.zip(&sound) {
-            *l += value * channel.left;
-            *r += value * channel.right;
-        }
+        energy.insert(channel.id.to_string(), level);
     }
+    let energy = Energy {
+        rate: ENERGY_RATE,
+        mix: strength(frames, |i| left[i] * left[i] + right[i] * right[i]),
+        parts: energy,
+    };
 
     let samples = left.iter().chain(&right);
     let peak = samples.fold(0.0f64, |max, v| max.max(v.abs()));
     // Turn a mix that is too loud down as a whole, so its sound does not change.
     let gain = if peak > LOUDEST { LOUDEST / peak } else { 1.0 };
     let finish = |side: Vec<f64>| side.into_iter().map(|v| (v * gain) as f32).collect();
-    let trimmed = score.parts.iter().map(|part| &part.id);
-    let trimmed = trimmed.filter(|id| parts[id.as_str()].trimmed).cloned();
     Ok(Audio {
-        trimmed: trimmed.collect(),
+        trimmed,
+        energy,
         left: finish(left),
         right: finish(right),
         gain,
@@ -114,26 +152,46 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
 
 /// One part's place in the mix.
 struct Channel<'a> {
+    id: &'a str,
     instrument: &'a Instrument,
+    notes: Vec<&'a Note>,
     left: f64,
     right: f64,
-    /// Notes so far, so each one gets its own noise.
-    played: usize,
-    trimmed: bool,
 }
 
 impl<'a> Channel<'a> {
     /// Equal-power panning: a part keeps its loudness wherever it is, and the middle changes nothing.
-    fn new(part: &Part, instrument: &'a Instrument) -> Self {
+    fn new(part: &'a Part, instrument: &'a Instrument, notes: Vec<&'a Note>) -> Self {
         let angle = (part.pan + 1.0) * FRAC_PI_4;
         Self {
+            id: &part.id,
             instrument,
+            notes,
             left: part.gain * SQRT_2 * libm::cos(angle).max(0.0),
             right: part.gain * SQRT_2 * libm::sin(angle).max(0.0),
-            played: 0,
-            trimmed: false,
         }
     }
+}
+
+/// The root mean square of each short stretch of sound, relative to the strongest one.
+fn strength(frames: usize, power: impl Fn(usize) -> f64) -> Vec<f64> {
+    let step = SAMPLE_RATE / ENERGY_RATE;
+    let levels: Vec<f64> = (0..frames.div_ceil(step))
+        .map(|n| {
+            let range = n * step..((n + 1) * step).min(frames);
+            let length = range.len() as f64;
+            (range.map(&power).sum::<f64>() / length).sqrt()
+        })
+        .collect();
+    let most = levels.iter().fold(0.0f64, |max, v| max.max(*v));
+    let round = |v: f64| {
+        if most > 0.0 {
+            (v / most * 1000.0).round() / 1000.0
+        } else {
+            0.0
+        }
+    };
+    levels.into_iter().map(round).collect()
 }
 
 /// Ends a sound at zero. A very short one uses half its length, so its start stays clear.

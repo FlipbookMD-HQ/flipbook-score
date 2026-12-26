@@ -13,12 +13,28 @@ export interface Note {
   velocity: number;
 }
 
+/** `beats.json`. Times are seconds from the first audio sample. See schema/beats.schema.json. */
+export interface TimingMap {
+  version: 1;
+  duration: number;
+  /** The audio these times belong to. */
+  audio: { file: string; sampleRate: number; sha256: string };
+  /** `index` counts from the start of the track, and `beat` from the start of its bar. */
+  beats: { index: number; time: number; bar: number; beat: number }[];
+  /** Sorted by time. */
+  notes: Note[];
+  /** Values from 0 to 1, `rate` times a second. The mix and each part reach 1 at their loudest moment. */
+  energy: { rate: number; mix: number[]; parts: Record<string, number[]> };
+}
+
 export interface Track {
   sampleRate: number;
   left: Float32Array;
   right: Float32Array;
-  /** Sorted by time. */
-  notes: Note[];
+  /** The timing map, before it is linked to an audio file. */
+  timing: Omit<TimingMap, "audio">;
+  /** A Standard MIDI File. */
+  midi: Uint8Array;
   warnings: Issue[];
 }
 
@@ -53,12 +69,13 @@ async function call(name: "score_render" | "score_formulas", input: unknown) {
 
   // Read the memory only now: the call can grow it, which replaces the buffer.
   const { buffer } = engine.memory;
-  const [status, text, size, left, right, frames] = new Uint32Array(buffer, output, 6);
+  const [status, text, size, left, right, frames, midi, midiSize] = new Uint32Array(buffer, output, 8);
   const answer: unknown = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, text, size)));
   if (status !== 0) throw new ScoreError([answer as Issue]);
   const samples = (from?: number) =>
     from ? new Float32Array(buffer, from, frames).slice() : new Float32Array();
-  return { answer, left: samples(left), right: samples(right) };
+  const bytes = midi ? new Uint8Array(buffer, midi, midiSize).slice() : new Uint8Array();
+  return { answer, left: samples(left), right: samples(right), midi: bytes };
 }
 
 /** Checks how formulas are written. Returns a problem, or null, for each one. */
@@ -75,13 +92,18 @@ interface Answer {
   trimmed: string[];
   /** The beat where the track ends. */
   beats: number;
+  beatTimes: number[];
+  energy: TimingMap["energy"];
 }
 
-/** Turns a score into notes and stereo audio. Reads and writes no project files. */
+/** A millionth of a second is far shorter than one sample. */
+const round = (seconds: number) => Math.round(seconds * 1e6) / 1e6;
+
+/** Turns a score into stereo audio, a timing map and MIDI. Reads and writes no project files. */
 export async function renderScore(score: Score, { signal }: { signal?: AbortSignal } = {}): Promise<Track> {
   signal?.throwIfAborted();
-  const { answer, left, right } = await call("score_render", score);
-  const { notes, gain, trimmed, beats } = answer as Answer;
+  const { answer, left, right, midi } = await call("score_render", score);
+  const { notes, gain, trimmed, beats, beatTimes, energy } = answer as Answer;
   const warnings: Issue[] = [];
   if (gain < 1) {
     const message = `The mix was ${(-20 * Math.log10(gain)).toFixed(1)} dB too loud and was turned down.`;
@@ -104,5 +126,22 @@ export async function renderScore(score: Score, { signal }: { signal?: AbortSign
     const hint = `To let them ring, stop these parts before beat ${end} with "to", or make the duration longer.`;
     warnings.push({ code: "NOTES_TRIMMED", message, hint });
   }
-  return { sampleRate: SAMPLE_RATE, left, right, notes, warnings };
+  const timing: Track["timing"] = {
+    version: 1,
+    duration: left.length / SAMPLE_RATE,
+    beats: beatTimes.map((time, index) => ({
+      index,
+      time: round(time),
+      bar: Math.floor(index / score.beatsPerBar),
+      beat: index % score.beatsPerBar,
+    })),
+    notes: notes.map((note) => ({
+      ...note,
+      time: round(note.time),
+      duration: round(note.duration),
+      velocity: round(note.velocity),
+    })),
+    energy,
+  };
+  return { sampleRate: SAMPLE_RATE, left, right, timing, midi, warnings };
 }

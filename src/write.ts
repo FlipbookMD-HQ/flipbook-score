@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { Track } from "./engine.js";
+import type { TimingMap, Track } from "./engine.js";
 import { quote } from "./fields.js";
 import { errorCode, ScoreError } from "./issues.js";
 
@@ -29,20 +29,68 @@ export function encodeWav({ sampleRate, left, right }: Pick<Track, "sampleRate" 
   return wav;
 }
 
-/** The final `track.wav` arrives with its timing map in US-54, so Motion never sees one without the other. */
-export const PREVIEW_FILE = "preview.wav";
+const NAMES = ["track.wav", "track.mid", "beats.json"] as const;
 
-/** Writes the audio. A failed write leaves an earlier file as it was. Returns the new file's path. */
-export async function writePreview(track: Track, dir: string): Promise<string> {
-  const target = path.join(path.resolve(dir), PREVIEW_FILE);
-  const temporary = `${target}.${randomUUID()}.tmp`;
+/** Fails when a folder, or anything else that is not a file, already has one of the names. */
+async function exists(file: string): Promise<boolean> {
+  const found = await fs.lstat(file).catch((error: unknown) => {
+    if (errorCode(error) === "ENOENT") return null;
+    throw error;
+  });
+  if (found?.isDirectory()) throw Object.assign(new Error("Not a file"), { code: "EISDIR" });
+  return found !== null;
+}
+
+/** Puts every staged file in place, or puts the old ones back. */
+async function replaceAll(staged: string, dir: string): Promise<void> {
+  const undo: (() => Promise<void>)[] = [];
   try {
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(temporary, encodeWav(track));
-    await fs.rename(temporary, target);
-    return target;
+    for (const name of NAMES) {
+      const [target, old] = [path.join(dir, name), path.join(staged, `old-${name}`)];
+      if (await exists(target)) {
+        await fs.rename(target, old);
+        undo.unshift(() => fs.rename(old, target));
+      }
+      await fs.rename(path.join(staged, name), target);
+      undo.unshift(() => fs.rm(target));
+    }
   } catch (error) {
-    await fs.rm(temporary, { force: true }).catch(() => {});
+    for (const step of undo) await step();
+    throw error;
+  }
+}
+
+/**
+ * Writes `track.wav`, `track.mid` and `beats.json` as one set. If it fails or is cancelled, the set
+ * that was there before stays. Returns the paths of the new files.
+ */
+export async function writeTrack(
+  track: Track,
+  dir: string,
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<{ files: string[] }> {
+  signal?.throwIfAborted();
+  const root = path.resolve(dir);
+  const wav = encodeWav(track);
+  const { version, duration, ...rest } = track.timing;
+  const audio = {
+    file: NAMES[0],
+    sampleRate: track.sampleRate,
+    sha256: createHash("sha256").update(wav).digest("hex"),
+  };
+  const timing: TimingMap = { version, duration, audio, ...rest };
+  const data = [wav, track.midi, `${JSON.stringify(timing)}\n`];
+  let staged: string | undefined;
+  try {
+    await fs.mkdir(root, { recursive: true });
+    staged = await fs.mkdtemp(path.join(root, ".track-"));
+    for (const [i, name] of NAMES.entries()) {
+      await fs.writeFile(path.join(staged, name), data[i]!, { signal });
+    }
+    signal?.throwIfAborted();
+    await replaceAll(staged, root);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
     throw new ScoreError([
       {
         code: "WRITE_FAILED",
@@ -50,5 +98,20 @@ export async function writePreview(track: Track, dir: string): Promise<string> {
         hint: "Check the folder's permissions and free disk space.",
       },
     ]);
+  } finally {
+    // Keeps an old file that could not be put back, instead of deleting the only copy.
+    const left = staged ? await fs.readdir(staged).catch(() => []) : [];
+    const lost = await Promise.all(
+      left
+        .filter((name) => name.startsWith("old-"))
+        .map((name) =>
+          fs.access(path.join(root, name.slice(4))).then(
+            () => false,
+            () => true,
+          ),
+        ),
+    );
+    if (staged && !lost.includes(true)) await fs.rm(staged, { recursive: true, force: true }).catch(() => {});
   }
+  return { files: NAMES.map((name) => path.join(root, name)) };
 }

@@ -3,7 +3,7 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 import { renderScore } from "./engine.js";
 import { formatIssue, type Issue, ScoreError } from "./issues.js";
 import { loadScore } from "./score.js";
-import { writePreview } from "./write.js";
+import { writeTrack } from "./write.js";
 
 const HELP = `Flipbook Score
 
@@ -12,7 +12,7 @@ Usage:
   flipbook score export [path] [--output <dir>] [--json]
 
 path is a .score.yml file, or a project folder whose project.yml names one. It defaults to the
-current folder. export writes preview.wav to the project's build folder.`;
+current folder. export writes track.wav, track.mid and beats.json to the project's build folder.`;
 
 export interface Output {
   out(text: string): void;
@@ -44,7 +44,7 @@ async function check(args: string[]): Promise<Result> {
   const { file, score, warnings } = await loadScore(input);
   // Some mistakes, such as dividing by zero, only happen while a note plays.
   const track = await renderScore(score);
-  const text = `${file} is ready (${score.duration} s, ${track.notes.length} notes)`;
+  const text = `${file} is ready (${score.duration} s, ${track.timing.notes.length} notes)`;
   return { files: [file], warnings: [...warnings, ...track.warnings], text };
 }
 
@@ -52,14 +52,36 @@ async function exportScore(args: string[]): Promise<Result> {
   const { input, values } = parse(args, { json: { type: "boolean" }, output: { type: "string" } });
   const { root, score, warnings } = await loadScore(input);
   const track = await renderScore(score);
-  const file = await writePreview(track, (values.output as string | undefined) ?? path.join(root, "build"));
-  const shown = path.relative(process.cwd(), file) || file;
+  const dir = (values.output as string | undefined) ?? path.join(root, "build");
+  const { files } = await cancellable((signal) => writeTrack(track, dir, { signal }));
+  const shown = files.map((file) => path.relative(process.cwd(), file) || file);
   return {
-    files: [shown],
+    files: shown,
     warnings: [...warnings, ...track.warnings],
-    text: `${shown} (${score.duration} s, ${track.notes.length} notes)`,
+    text: `${score.duration} s, ${track.timing.notes.length} notes\n${shown.map((file) => `    ${file}`).join("\n")}`,
   };
 }
+
+/**
+ * Lets Ctrl+C clean up before it stops. Only writing needs this: before that, there is nothing to
+ * clean, and Ctrl+C should stop a long render at once.
+ */
+async function cancellable<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new ScoreError([CANCELLED]));
+  process.once("SIGINT", cancel);
+  try {
+    return await work(controller.signal);
+  } finally {
+    process.off("SIGINT", cancel);
+  }
+}
+
+const CANCELLED: Issue = {
+  code: "CANCELLED",
+  message: "The export was cancelled.",
+  hint: "Your earlier files were not changed.",
+};
 
 /** Runs `flipbook score <args>` and returns the exit code. The flipbook CLI calls this. */
 export async function main(
@@ -87,6 +109,6 @@ export async function main(
   } catch (error) {
     if (!(error instanceof ScoreError)) throw error;
     print(false, [], [], error.issues);
-    return 1;
+    return error.issues.includes(CANCELLED) ? 130 : 1;
   }
 }
