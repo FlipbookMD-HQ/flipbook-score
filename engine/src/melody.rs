@@ -128,16 +128,18 @@ fn expand(
                 None => next.push(symbol),
             }
             if next.len() > MAX_SYMBOLS {
-                return Err(ScoreError(format!(
-                    "The L-system grows past {MAX_SYMBOLS} symbols; use fewer iterations"
-                )));
+                return Err(ScoreError::score(
+                    format!("The L-system grows past {MAX_SYMBOLS} symbols."),
+                    "Use fewer iterations.",
+                ));
             }
         }
         symbols = next;
     }
     if !symbols.contains(|c: char| c.is_ascii_alphabetic()) {
-        return Err(ScoreError(
-            "The L-system has no letters left to play".to_string(),
+        return Err(ScoreError::score(
+            "The L-system has no letters left to play.",
+            "Keep a letter in the axiom or the grammar.",
         ));
     }
     Ok(symbols)
@@ -173,7 +175,7 @@ mod tests {
         assert_eq!(expand("A", &grammar, 4).unwrap(), "ABAABABA");
         assert_eq!(expand("A", &grammar, 7).unwrap().len(), 34);
         let double = BTreeMap::from([('A', "AAAAAAAAAA".to_string())]);
-        assert!(expand("A", &double, 12).unwrap_err().0.contains("fewer"));
+        assert!(expand("A", &double, 12).unwrap_err().hint.contains("fewer"));
         assert!(expand("+", &double, 1).is_err());
     }
 

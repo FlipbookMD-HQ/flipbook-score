@@ -26,9 +26,11 @@ describe("score files", () => {
       beatsPerBar: 4,
       bpm: 120,
       scale: { root: 57, mode: "minor_pentatonic" },
+      sounds: { basic: expect.objectContaining({ kind: "additive" }) },
       parts: [
         {
           id: "lead",
+          sound: "basic",
           rhythm: { rule: "euclidean", pulses: 5, steps: 16, rotate: 0, step: 0.25, gate: 0.9, chance: 1 },
           melody: { rule: "markov", order: 1, octaves: 2, octave: 0 },
         },
@@ -130,6 +132,71 @@ describe("score files", () => {
     for (const text of ["", "- a\n", "a: [1", "version: 1\nversion: 1\n"]) {
       expect((await issues(text))[0]?.code).toBe("SCORE_INVALID");
     }
+  });
+});
+
+describe("sounds", () => {
+  const sounds = (recipe: string) => yaml({ head: `sounds:\n  bell: ${recipe}` });
+
+  it("fills in defaults and keeps formulas as text", async () => {
+    const { score } = await load(sounds('{ kind: fm, ratio: 2, index: "4 * exp(-3 * t)", pitch: 12 }'));
+    expect(score.sounds.bell).toEqual({
+      kind: "fm",
+      ratio: 2,
+      index: "4 * exp(-3 * t)",
+      pitch: 12,
+      envelope: { attack: 0.005, decay: 0, sustain: 1, release: 0.05 },
+    });
+    const noise = (await load(sounds("{ kind: noise }"))).score.sounds.bell;
+    expect(noise).toMatchObject({ filter: "band", cutoff: "freq", q: 1 });
+  });
+
+  it("reports every broken formula with its line, field and position", async () => {
+    const text = sounds('\n    kind: additive\n    partials: [1, 2t, "exp(-t"]\n    pitch: foo');
+    const [first, second, third, ...rest] = await issues(text);
+    const [pitch, ...partials] = [first, second, third].sort((a, b) => b!.path!.localeCompare(a!.path!));
+    expect(rest).toEqual([]);
+    expect(pitch).toMatchObject({ code: "FORMULA_INVALID", path: "sounds.bell.pitch", line: 9 });
+    expect(pitch?.message).toContain('"foo" at character 1');
+    expect(partials.map((issue) => issue?.path).sort()).toEqual([
+      "sounds.bell.partials[1]",
+      "sounds.bell.partials[2]",
+    ]);
+    expect(partials.every((issue) => issue?.code === "FORMULA_INVALID" && issue.line === 8)).toBe(true);
+  });
+
+  it.each([
+    ["an unknown kind", "{ kind: fn, ratio: 2, index: 1 }", "kind", '"fm"'],
+    ["a field of another kind", "{ kind: fm, ratio: 2, index: 1, q: 1 }", "q", "Use one of"],
+    ["a missing index", "{ kind: fm, ratio: 2 }", "index", "a formula such as"],
+    ["a number out of range", "{ kind: fm, ratio: 2, index: 200 }", "index", "from -100 to 100"],
+    ["a value of the wrong type", "{ kind: fm, ratio: 2, index: [1] }", "index", "a formula such as"],
+    ["no partials", "{ kind: additive, partials: [] }", "partials", "a list such as"],
+    ["a wrong mode", "{ kind: resonator, modes: [1, 0], decay: 1 }", "modes[1]", "from 0.1 to 64"],
+    ["a wrong filter", "{ kind: noise, filter: hihg }", "filter", '"high"'],
+    ["a wrong envelope", "{ kind: noise, envelope: { sustain: 2 } }", "envelope.sustain", "at most 1"],
+  ])("explains %s", async (_name, recipe, at, hint) => {
+    const found = await issues(sounds(recipe));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ code: "SCORE_INVALID", path: `sounds.bell.${at}`, line: 6 });
+    expect(found[0]?.hint).toContain(hint);
+  });
+
+  it("checks names and links", async () => {
+    const text = yaml({ head: "sounds: { bell: { kind: noise } }" });
+    const linked = (name: string) => text.replace("- id: lead", `- id: lead\n    sound: ${name}`);
+    expect((await load(linked("bell"))).score.parts[0]?.sound).toBe("bell");
+    expect((await issues(linked("bel")))[0]).toMatchObject({
+      path: "parts[0].sound",
+      hint: 'Did you mean "bell"?',
+    });
+    // A broken sound is reported once, not also as missing.
+    expect(await issues(linked("bell").replace("kind: noise", "kind: nose"))).toHaveLength(1);
+    expect((await issues(yaml({ head: "sounds: { 1a: { kind: noise } }" })))[0]?.path).toBe("sounds.1a");
+    expect((await issues(yaml({ head: "sounds: { __proto__: { kind: noise } }" })))[0]?.message).toContain(
+      "name",
+    );
+    expect((await issues(yaml({ head: "sounds: [1]" })))[0]?.path).toBe("sounds");
   });
 });
 

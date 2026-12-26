@@ -22,12 +22,15 @@ const MODES: [&str; 12] = [
     "chromatic",
 ];
 
+const SOUNDS: &str = r#"{"wave":{"kind":"additive","partials":[1,"1/2",0.3],"envelope":{"attack":0.005,"decay":1,"sustain":0,"release":0.03}},
+"hiss":{"kind":"noise","filter":"high","cutoff":5000,"q":1,"envelope":{"attack":0,"decay":0.1,"sustain":0.5,"release":0.5}}}"#;
+
 fn part(id: &str, rhythm: &str, melody: &str) -> String {
-    format!(r#"{{"id":"{id}","rhythm":{rhythm},"melody":{melody}}}"#)
+    format!(r#"{{"id":"{id}","sound":"wave","rhythm":{rhythm},"melody":{melody}}}"#)
 }
 fn score(seed: u32, mode: &str, duration: f64, parts: &str) -> String {
     format!(
-        r#"{{"seed":{seed},"duration":{duration},"beatsPerBar":4,"bpm":120,"scale":{{"root":45,"mode":"{mode}"}},"parts":[{parts}]}}"#
+        r#"{{"seed":{seed},"duration":{duration},"beatsPerBar":4,"bpm":120,"scale":{{"root":45,"mode":"{mode}"}},"sounds":{SOUNDS},"parts":[{parts}]}}"#
     )
 }
 fn notes(json: &str) -> Vec<Note> {
@@ -150,13 +153,13 @@ fn zero_pulses_is_silence() {
 
 #[test]
 fn explains_invalid_scores() {
-    let message = |json: &str| compose(json.as_bytes()).err().map(|e| e.0).unwrap();
+    let message = |json: &str| compose(json.as_bytes()).err().map(|e| e.message).unwrap();
     assert!(message("{").contains("EOF"));
     let good = score(1, "minor", 1.0, &part("a", EVEN, RULES[0]));
     let with = |from: &str, to: &str| message(&good.replace(from, to));
     assert_eq!(
         with(r#""pulses":5"#, r#""pulses":17"#),
-        "parts[0].rhythm.pulses must be from 0 to 16"
+        "parts[0].rhythm.pulses must be from 0 to 16."
     );
     assert!(with(r#""steps":16"#, r#""steps":0"#).contains("steps"));
     assert!(with(r#""duration":1"#, r#""duration":61"#).starts_with("duration"));
@@ -164,4 +167,60 @@ fn explains_invalid_scores() {
     assert!(with(r#""bpm":120"#, r#""bpm":0"#).starts_with("bpm"));
     assert!(with("markov", "random").contains("random"));
     assert!(with(r#""octaves":2"#, r#""octaves":0"#).contains("octaves"));
+}
+
+#[test]
+fn noise_repeats_with_its_seed() {
+    let hiss = part("a", EVEN, RULES[0]).replace("wave", "hiss");
+    let left = |seed| {
+        let track = render(score(seed, "minor", 1.0, &hiss).as_bytes()).unwrap();
+        track.audio.left
+    };
+    assert_eq!(left(1), left(1));
+    assert_ne!(left(1), left(2));
+    // Two notes of the same part do not repeat each other's noise.
+    let sound = left(1);
+    let second = SAMPLE_RATE / 2; // Step 4 of 16 at 120 bpm.
+    assert_ne!(sound[100..200], sound[second + 100..second + 200]);
+}
+
+#[test]
+fn a_loud_mix_is_turned_down_and_reported() {
+    let loud = part("a", EVEN, RULES[0]);
+    let quiet = score(1, "minor", 1.0, &loud);
+    let gain = |json: &str| render(json.as_bytes()).unwrap().audio.gain;
+    assert_eq!(gain(&quiet), 1.0);
+    assert!(gain(&quiet.replace("[1,", "[10,")) < 0.8);
+}
+
+#[test]
+fn the_end_of_the_track_does_not_click() {
+    let hiss = part("a", EVEN, RULES[0]).replace("wave", "hiss");
+    let track = render(score(1, "minor", 1.0, &hiss).as_bytes()).unwrap();
+    assert!(track.audio.left.last().unwrap().abs() < 1e-3);
+}
+
+#[test]
+fn refuses_missing_sounds_and_too_much_work() {
+    let good = part("a", EVEN, RULES[0]);
+    let error = |parts: &str, duration| {
+        render(score(1, "minor", duration, parts).as_bytes())
+            .err()
+            .unwrap()
+            .message
+    };
+    assert!(error(&good.replace("wave", "nope"), 1.0).contains("does not exist"));
+    let dense = r#"{"rule":"steps","pattern":"x","step":0.0625,"gate":1,"chance":1}"#;
+    let heavy = SOUNDS
+        .replace(r#"[1,"1/2",0.3]"#, &format!("[{}1]", "1,".repeat(31)))
+        .replace(
+            r#""sustain":0,"release":0.03"#,
+            r#""sustain":1,"release":5"#,
+        );
+    let json = score(1, "minor", 60.0, &part("a", dense, RULES[0])).replace(SOUNDS, &heavy);
+    assert!(render(json.as_bytes())
+        .err()
+        .unwrap()
+        .message
+        .contains("too heavy"));
 }

@@ -1,3 +1,4 @@
+use crate::sound::Sound;
 use crate::ScoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +16,7 @@ pub struct Score {
     pub beats_per_bar: u32,
     pub bpm: f64,
     pub scale: Scale,
+    pub sounds: BTreeMap<String, Sound>,
     pub parts: Vec<Part>,
 }
 
@@ -67,6 +69,7 @@ impl Mode {
 #[serde(deny_unknown_fields)]
 pub struct Part {
     pub id: String,
+    pub sound: String,
     pub rhythm: Rhythm,
     pub melody: Melody,
 }
@@ -140,14 +143,14 @@ pub struct Note {
 impl Score {
     /// The reader explains mistakes better. These checks keep the engine safe on its own.
     pub fn check(&self) -> Result<(), ScoreError> {
+        let fail = |message: String| Err(ScoreError::score(message + ".", "Change the value."));
         let within = |name: String, value: f64, min: f64, max: f64| {
             if (min..=max).contains(&value) {
                 Ok(())
             } else {
-                Err(ScoreError(format!("{name} must be from {min} to {max}")))
+                fail(format!("{name} must be from {min} to {max}"))
             }
         };
-        let fail = |message: String| Err(ScoreError(message));
         if self.duration <= 0.0 {
             return fail("duration must be more than 0".into());
         }
