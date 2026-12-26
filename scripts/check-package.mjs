@@ -1,0 +1,30 @@
+// Installs the packed package in an empty folder and uses it, as a new user would.
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+const dir = mkdtempSync(path.join(tmpdir(), "score-package-"));
+const run = (command, args, cwd) =>
+  execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+try {
+  run("npm", ["pack", "--pack-destination", dir], root);
+  writeFileSync(path.join(dir, "package.json"), '{"private":true}\n');
+  run("npm", ["install", "--no-audit", "--no-fund", `./flipbook-md-score-${version}.tgz`], dir);
+  writeFileSync(
+    path.join(dir, "use.mjs"),
+    `import { version } from "@flipbook-md/score";
+import { main } from "@flipbook-md/score/cli";
+if (version !== ${JSON.stringify(version)}) throw new Error("Wrong version: " + version);
+if (await main(["check", "first.score.yml"])) throw new Error("check failed");
+if (await main(["export", "first.score.yml"])) throw new Error("export failed");
+`,
+  );
+  copyFileSync(path.join(root, "examples/first.score.yml"), path.join(dir, "first.score.yml"));
+  console.log(run(process.execPath, ["use.mjs"], dir));
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
