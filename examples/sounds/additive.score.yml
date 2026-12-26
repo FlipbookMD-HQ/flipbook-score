@@ -1,0 +1,31 @@
+# Additive: a Fourier series. Each number is the strength of the note's frequency times 1, 2, 3 and so on.
+# Here the higher waves come and go slowly, so a held note keeps moving.
+version: 1
+seed: 5
+duration: 6
+tempo: [{ beat: 0, bpm: 80 }]
+scale: { root: A2, mode: minor }
+sounds:
+  pad:
+    kind: additive
+    partials: [1, 1/2, "0.4 * sin(2 * t) ^ 2", "0.3 * sin(3 * t) ^ 2", "0.25 * cos(2 * t) ^ 2", 0.1]
+    envelope: { attack: 0.4, decay: 0.5, sustain: 0.8, release: 1 }
+parts:
+  - {
+      id: low,
+      sound: pad,
+      rhythm: { rule: steps, pattern: x, step: 4 },
+      melody: { rule: notes, notes: [A2, F2] },
+    }
+  - {
+      id: middle,
+      sound: pad,
+      rhythm: { rule: steps, pattern: x, step: 4 },
+      melody: { rule: notes, notes: [E3, C3] },
+    }
+  - {
+      id: high,
+      sound: pad,
+      rhythm: { rule: steps, pattern: x, step: 4 },
+      melody: { rule: notes, notes: [C4, A3] },
+    }

@@ -39,3 +39,14 @@ Measured again after the engine learned to read scores and make its own notes (U
 | Native Rust         | 146 ms | 146 ms  | 193 ms  | 1.00x          |
 | WebAssembly in Node | 237 ms | 236 ms  | 406 ms  | 1.62x          |
 | Plain JavaScript    | 299 ms | 290 ms  | 324 ms  | 2.04x          |
+
+## With the four sound types
+
+Measured after US-52. `npm run speed` now plays 480 notes, a quarter with each kind of sound, with formulas and longer releases. It no longer includes JavaScript, because the choice of Rust is settled.
+
+| Build               | Median | Fastest | Slowest | Against native |
+| ------------------- | ------ | ------- | ------- | -------------- |
+| Native Rust         | 217 ms | 216 ms  | 254 ms  | 1.00x          |
+| WebAssembly in Node | 371 ms | 370 ms  | 526 ms  | 1.71x          |
+
+WebAssembly still makes this track about 40 times faster than it plays.

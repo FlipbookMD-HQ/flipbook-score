@@ -1,0 +1,23 @@
+# Resonator: damped springs, y'' + 2γy' + (ω² + γ²)y = 0, each hit once. Whole-number modes sound like a
+# string; other numbers sound like wood, metal or glass.
+version: 1
+seed: 5
+duration: 6
+tempo: [{ beat: 0, bpm: 80 }]
+scale: { root: A3, mode: minor_pentatonic }
+sounds:
+  string: { kind: resonator, modes: [1, 2, 3, 4, 5, 6, 7, 8], decay: 2.5, envelope: { release: 0.4 } }
+  bar: { kind: resonator, modes: [1, 2.76, 5.4, 8.93], decay: 1.2, envelope: { release: 1 } }
+parts:
+  - {
+      id: string,
+      sound: string,
+      rhythm: { rule: euclidean, pulses: 5, steps: 16 },
+      melody: { rule: markov, octave: -1 },
+    }
+  - {
+      id: bar,
+      sound: bar,
+      rhythm: { rule: euclidean, pulses: 3, steps: 16, rotate: 2 },
+      melody: { rule: markov },
+    }

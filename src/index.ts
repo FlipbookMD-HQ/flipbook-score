@@ -12,5 +12,6 @@ export {
   type Part,
   type Rhythm,
   type Score,
+  type Sound,
 } from "./score.js";
 export { encodeWav } from "./write.js";

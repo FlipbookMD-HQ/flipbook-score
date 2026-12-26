@@ -1,0 +1,38 @@
+# Noise: random samples through a filter. The seed makes them the same every time.
+# "wind" follows its note; "snare" and "hat" only use the filter.
+version: 1
+seed: 5
+duration: 6
+tempo: [{ beat: 0, bpm: 80 }]
+scale: { root: A3, mode: minor_pentatonic }
+sounds:
+  wind:
+    { kind: noise, cutoff: "freq * (1 + 0.02 * sin(12 * t))", q: 40, envelope: { attack: 0.3, release: 0.8 } }
+  snare:
+    {
+      kind: noise,
+      filter: band,
+      cutoff: "1200 + 3000 * exp(-30 * t)",
+      q: 0.7,
+      envelope: { attack: 0, decay: 0.2, sustain: 0 },
+    }
+  hat: { kind: noise, filter: high, cutoff: 8000, envelope: { attack: 0, decay: 0.06, sustain: 0 } }
+parts:
+  - {
+      id: wind,
+      sound: wind,
+      rhythm: { rule: steps, pattern: x, step: 2 },
+      melody: { rule: markov, octave: 1 },
+    }
+  - {
+      id: snare,
+      sound: snare,
+      rhythm: { rule: steps, pattern: "..X.", step: 0.5 },
+      melody: { rule: notes, notes: [A3] },
+    }
+  - {
+      id: hat,
+      sound: hat,
+      rhythm: { rule: euclidean, pulses: 7, steps: 16 },
+      melody: { rule: notes, notes: [A3] },
+    }

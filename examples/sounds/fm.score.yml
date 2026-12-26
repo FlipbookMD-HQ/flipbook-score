@@ -1,0 +1,19 @@
+# FM: one wave bends another. The index is how far it bends. It starts bright and becomes soft.
+version: 1
+seed: 5
+duration: 6
+tempo: [{ beat: 0, bpm: 80 }]
+scale: { root: A3, mode: minor_pentatonic }
+sounds:
+  bell:
+    kind: fm
+    ratio: 3.5
+    index: "5 * velocity * exp(-4 * t)"
+    envelope: { attack: 0.002, decay: 2, sustain: 0, release: 1.5 }
+parts:
+  - {
+      id: bell,
+      sound: bell,
+      rhythm: { rule: euclidean, pulses: 3, steps: 8 },
+      melody: { rule: markov, octaves: 2 },
+    }

@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { checkFormulas } from "./engine.js";
 import { type FieldPath, FieldReader, type Fields, quote } from "./fields.js";
 import { readYaml, relativeTo, resolveInside } from "./files.js";
 import { errorCode, type Issue, ScoreError } from "./issues.js";
@@ -41,8 +42,34 @@ export type Melody = {
   | { rule: "notes"; notes: number[] }
 );
 
+/** A number, or a formula that changes it over time, such as "4 * exp(-3 * t)". */
+export type Value = number | string;
+
+/** Times are in seconds. The sustain level, from 0 to 1, lasts until the note ends. */
+export interface Envelope {
+  attack: number;
+  decay: number;
+  sustain: number;
+  release: number;
+}
+
+export const FILTERS = ["low", "band", "high"] as const;
+
+export type Sound = {
+  envelope: Envelope;
+  /** Semitones added to the note. */
+  pitch?: Value;
+} & (
+  | { kind: "additive"; partials: Value[] }
+  | { kind: "fm"; ratio: number; index: Value }
+  | { kind: "resonator"; modes: number[]; decay: number }
+  | { kind: "noise"; filter: (typeof FILTERS)[number]; cutoff: Value; q: number }
+);
+
 export interface Part {
   id: string;
+  /** A name in `sounds`. */
+  sound: string;
   rhythm: Rhythm;
   melody: Melody;
 }
@@ -55,6 +82,7 @@ export interface Score {
   beatsPerBar: number;
   bpm: number;
   scale: { root: number; mode: Mode };
+  sounds: Record<string, Sound>;
   parts: Part[];
 }
 
@@ -82,19 +110,20 @@ const MELODIES = {
 
 const keysOf = <T extends object>(value: T) => Object.keys(value) as (keyof T & string)[];
 
-/** Reads the `rule` first, because it decides which other fields are allowed. */
+/** Reads the `rule` or `kind` first, because it decides which other fields are allowed. */
 function readRule<T extends string>(
   value: unknown,
   at: FieldPath,
   rules: Record<T, readonly string[]>,
   shared: readonly string[],
   reader: FieldReader,
+  key = "rule",
 ): { item: Fields; rule: T } | null {
   const names = keysOf(rules) as T[];
-  const known = names.find((name) => name === (value as Fields | null | undefined)?.rule);
+  const known = names.find((name) => name === (value as Fields | null | undefined)?.[key]);
   const own: readonly string[] = known ? rules[known] : (Object.values(rules) as string[][]).flat();
-  const item = reader.object(value, at, ["rule", ...own, ...shared]);
-  const rule = item && reader.choice(item, "rule", at, names, true);
+  const item = reader.object(value, at, [key, ...own, ...shared]);
+  const rule = item && reader.choice(item, key, at, names, true);
   return item && rule ? { item, rule } : null;
 }
 
@@ -185,7 +214,147 @@ function readMelody(value: unknown, at: FieldPath, reader: FieldReader): Melody 
   return axiom === undefined ? null : { rule, octave, octaves, axiom, grammar, iterations };
 }
 
-function readParts(from: Fields, reader: FieldReader): Part[] {
+const SOUNDS = {
+  additive: ["partials"],
+  fm: ["ratio", "index"],
+  resonator: ["modes", "decay"],
+  noise: ["filter", "cutoff", "q"],
+} as const;
+const NAME = /^[A-Za-z][\w-]*$/;
+const NAME_HINT = "Start with a letter, then use letters, numbers, - or _.";
+
+/** Parts without a sound use this plucked one, unless the score has its own "basic". */
+const BASIC = "basic";
+const BASIC_SOUND: Sound = {
+  kind: "additive",
+  partials: [1, 1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6],
+  envelope: { attack: 0.005, decay: 1, sustain: 0, release: 0.03 },
+};
+
+interface Found {
+  at: FieldPath;
+  text: string;
+}
+
+/** Reads a number or a formula. The engine checks the formulas later, all together. */
+function readValue(
+  from: Fields,
+  key: string | number,
+  at: FieldPath,
+  [min, max]: readonly [number, number],
+  reader: FieldReader,
+  formulas: Found[],
+): Value | undefined {
+  const value = from[key];
+  if (typeof value === "number" && value >= min && value <= max) return value;
+  if (typeof value === "string" && value.trim()) {
+    formulas.push({ at: [...at, key], text: value });
+    return value;
+  }
+  const hint = `Use a number from ${min} to ${max}, or a formula such as "exp(-3 * t)".`;
+  const message =
+    value == null ? `Missing value for ${quote(key)}.` : `${quote(value)} is not a valid value.`;
+  reader.add([...at, key], message, hint);
+  return undefined;
+}
+
+/** Reads a list with 1 to 32 items. */
+function readList(from: Fields, key: string, at: FieldPath, example: string, reader: FieldReader): unknown[] {
+  const values = reader.array(from, key, at);
+  const isList = from[key] === undefined || Array.isArray(from[key]);
+  if (isList && (values.length < 1 || values.length > 32)) {
+    reader.add([...at, key], `${quote(key)} needs 1 to 32 values.`, `Use a list such as ${example}.`);
+    return [];
+  }
+  return values;
+}
+
+function readEnvelope(from: Fields, at: FieldPath, reader: FieldReader): Envelope {
+  const here = [...at, "envelope"];
+  const fields = ["attack", "decay", "sustain", "release"];
+  const item = from.envelope === undefined ? {} : (reader.object(from.envelope, here, fields) ?? {});
+  return {
+    attack: reader.number(item, "attack", here, { min: 0, max: 10 }) ?? 0.005,
+    decay: reader.number(item, "decay", here, { min: 0, max: 10 }) ?? 0,
+    sustain: reader.number(item, "sustain", here, { min: 0, max: 1 }) ?? 1,
+    release: reader.number(item, "release", here, { min: 0, max: 5 }) ?? 0.05,
+  };
+}
+
+function readSound(value: unknown, at: FieldPath, reader: FieldReader, formulas: Found[]): Sound | null {
+  const found = readRule(value, at, SOUNDS, ["envelope", "pitch"], reader, "kind");
+  if (!found) return null;
+  const { item, rule: kind } = found;
+  const read = (key: string, range: readonly [number, number]) =>
+    readValue(item, key, at, range, reader, formulas) ?? 0;
+  const shared = {
+    envelope: readEnvelope(item, at, reader),
+    ...(item.pitch === undefined ? {} : { pitch: read("pitch", [-96, 96]) }),
+  };
+  if (kind === "additive") {
+    const values = readList(item, "partials", at, '[1, 1/2, "exp(-3 * t)"]', reader);
+    const here = [...at, "partials"];
+    const list = values as unknown as Fields;
+    const partials = values.map((_, i) => readValue(list, i, here, [-10, 10], reader, formulas) ?? 0);
+    return { ...shared, kind, partials };
+  }
+  if (kind === "fm") {
+    const ratio = reader.number(item, "ratio", at, { min: 0.01, max: 32 }, true) ?? 1;
+    return { ...shared, kind, ratio, index: read("index", [-100, 100]) };
+  }
+  if (kind === "resonator") {
+    const modes = readList(item, "modes", at, "[1, 2.76, 5.4]", reader).map((mode, i) => {
+      if (typeof mode === "number" && mode >= 0.1 && mode <= 64) return mode;
+      const hint = "Use a number from 0.1 to 64: how many times faster than the note it moves.";
+      reader.add([...at, "modes", i], `${quote(mode)} is not a valid mode.`, hint);
+      return 1;
+    });
+    return {
+      ...shared,
+      kind,
+      modes,
+      decay: reader.number(item, "decay", at, { min: 0.01, max: 30 }, true) ?? 1,
+    };
+  }
+  return {
+    ...shared,
+    kind,
+    filter: reader.choice(item, "filter", at, FILTERS) ?? "band",
+    cutoff: item.cutoff === undefined ? "freq" : read("cutoff", [20, 20_000]),
+    q: reader.number(item, "q", at, { min: 0.5, max: 50 }) ?? 1,
+  };
+}
+
+/** Returns the sounds, and every name in the file, so a broken sound is not also reported as missing. */
+async function readSounds(from: Fields, reader: FieldReader) {
+  const sounds: Record<string, Sound> = { [BASIC]: BASIC_SOUND };
+  const names = [BASIC];
+  const formulas: Found[] = [];
+  const all = from.sounds ?? {};
+  if (typeof all !== "object" || Array.isArray(all)) {
+    reader.add(["sounds"], "Expected a group of sounds.", "Give each sound a name, then its kind.");
+    return { sounds, names };
+  }
+  const entries = Object.entries(all);
+  if (entries.length > 32) reader.add(["sounds"], "The score has too many sounds.", "Use at most 32 sounds.");
+  for (const [name, value] of entries.slice(0, 32)) {
+    const at = ["sounds", name];
+    names.push(name);
+    if (!NAME.test(name) || name.length > 40) {
+      reader.add(at, `${quote(name)} is not a valid name.`, NAME_HINT);
+      continue;
+    }
+    const sound = readSound(value, at, reader, formulas);
+    if (sound) sounds[name] = sound;
+  }
+  const problems = await checkFormulas(formulas.map(({ text }) => text));
+  for (const [i, problem] of problems.entries()) {
+    if (problem) reader.add(formulas[i]!.at, problem.message, problem.hint, "FORMULA_INVALID");
+  }
+  return { sounds, names };
+}
+
+function readParts(from: Fields, sounds: readonly string[], reader: FieldReader): Part[] {
   const parts: Part[] = [];
   const values = reader.array(from, "parts", []);
   if (!values.length && (from.parts === undefined || Array.isArray(from.parts))) {
@@ -200,19 +369,19 @@ function readParts(from: Fields, reader: FieldReader): Part[] {
   const ids = new Set<string>();
   for (const [i, value] of values.entries()) {
     const at = ["parts", i];
-    const item = reader.object(value, at, ["id", "rhythm", "melody"]);
+    const item = reader.object(value, at, ["id", "sound", "rhythm", "melody"]);
     if (!item) continue;
     const id = reader.string(item, "id", at, 40, true);
-    if (id && !/^[A-Za-z][\w-]*$/.test(id)) {
-      const hint = "Start with a letter, then use letters, numbers, - or _.";
-      reader.add([...at, "id"], `${quote(id)} is not a valid id.`, hint);
+    if (id && !NAME.test(id)) {
+      reader.add([...at, "id"], `${quote(id)} is not a valid id.`, NAME_HINT);
     } else if (id && ids.has(id)) {
       reader.add([...at, "id"], `The id ${quote(id)} is used twice.`, "Give each part its own id.");
     }
     if (id) ids.add(id);
+    const sound = reader.choice(item, "sound", at, sounds) ?? BASIC;
     const rhythm = readRhythm(item.rhythm, [...at, "rhythm"], reader);
     const melody = readMelody(item.melody, [...at, "melody"], reader);
-    if (id && rhythm && melody) parts.push({ id, rhythm, melody });
+    if (id && rhythm && melody) parts.push({ id, sound, rhythm, melody });
   }
   return parts;
 }
@@ -292,7 +461,7 @@ export async function loadScore(input: string): Promise<LoadedScore> {
   const from = reader.object(
     data,
     [],
-    ["version", "seed", "duration", "beatsPerBar", "scale", "tempo", "parts"],
+    ["version", "seed", "duration", "beatsPerBar", "scale", "tempo", "sounds", "parts"],
   );
   if (!from || !reader.version(from)) throw new ScoreError(reader.issues);
 
@@ -307,13 +476,15 @@ export async function loadScore(input: string): Promise<LoadedScore> {
     reader.add(["scale", "root"], message, NOTE_HINT);
   }
   const mode = (scale && reader.choice(scale, "mode", ["scale"], MODES, true)) ?? "minor";
+  const { sounds, names } = await readSounds(from, reader);
   const score: Score = {
     seed,
     duration,
     beatsPerBar,
     bpm: readTempo(from, reader),
     scale: { root: scaleRoot ?? 0, mode },
-    parts: readParts(from, reader),
+    sounds,
+    parts: readParts(from, names, reader),
   };
   if (reader.issues.length) throw new ScoreError(reader.issues);
   return { root, file, score, warnings: [] };
