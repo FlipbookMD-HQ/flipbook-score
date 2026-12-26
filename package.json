@@ -1,0 +1,51 @@
+{
+  "name": "@flipbook-md/score",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Music from mathematical rules for Flipbook.",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FlipbookMD-HQ/flipbook-score.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/",
+    "wasm/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "engine": "node scripts/build-engine.mjs",
+    "build": "npm run engine && tsup",
+    "test": "vitest run",
+    "test:engine": "node scripts/cargo.mjs test --quiet",
+    "test:package": "node scripts/check-package.mjs",
+    "lint": "eslint . && prettier --check .",
+    "lint:engine": "node scripts/cargo.mjs fmt --all --check && node scripts/cargo.mjs clippy --all-targets --quiet -- -D warnings",
+    "format": "prettier --write . && node scripts/cargo.mjs fmt --all",
+    "typecheck": "tsc --noEmit",
+    "speed": "npm run engine && node scripts/compare-speed.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "tsup": "^9.0.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}
