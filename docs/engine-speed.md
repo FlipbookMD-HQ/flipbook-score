@@ -29,3 +29,13 @@ All three now use the same short sine series on blocks of samples, and the WebAs
 ## Limits of this test
 
 One basic sound with six partials, on one computer. Measure again when US-52 adds the real sound types.
+
+## With rhythm and melody rules
+
+Measured again after the engine learned to read scores and make its own notes (US-51). `npm run speed` now uses 16 parts, 480 notes and 15 seconds of audio, so these times cannot be compared with the tables above. The JavaScript version only makes the sound; the other two also make the notes.
+
+| Build               | Median | Fastest | Slowest | Against native |
+| ------------------- | ------ | ------- | ------- | -------------- |
+| Native Rust         | 146 ms | 146 ms  | 193 ms  | 1.00x          |
+| WebAssembly in Node | 237 ms | 236 ms  | 406 ms  | 1.62x          |
+| Plain JavaScript    | 299 ms | 290 ms  | 324 ms  | 2.04x          |

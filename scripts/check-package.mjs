@@ -1,6 +1,6 @@
 // Installs the packed package in an empty folder and uses it, as a new user would.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,13 +16,14 @@ try {
   run("npm", ["install", "--no-audit", "--no-fund", `./flipbook-md-score-${version}.tgz`], dir);
   writeFileSync(
     path.join(dir, "use.mjs"),
-    `import { renderNotes, version } from "@flipbook-md/score";
+    `import { version } from "@flipbook-md/score";
+import { main } from "@flipbook-md/score/cli";
 if (version !== ${JSON.stringify(version)}) throw new Error("Wrong version: " + version);
-const { left } = await renderNotes({ duration: 1, notes: [{ time: 0, duration: 1, pitch: 69, velocity: 1 }] });
-if (left.length !== 48000 || !left.some((v) => Math.abs(v) > 0.05)) throw new Error("No sound");
-console.log("The installed package makes sound.");
+if (await main(["check", "first.score.yml"])) throw new Error("check failed");
+if (await main(["export", "first.score.yml"])) throw new Error("export failed");
 `,
   );
+  copyFileSync(path.join(root, "examples/first.score.yml"), path.join(dir, "first.score.yml"));
   console.log(run(process.execPath, ["use.mjs"], dir));
 } finally {
   rmSync(dir, { recursive: true, force: true });

@@ -9,7 +9,7 @@ fn main() {
     let mut sum = 0u64;
     for _ in 0..runs {
         let start = Instant::now();
-        let audio = flipbook_score_engine::render(&json).unwrap();
+        let audio = flipbook_score_engine::render(&json).unwrap().audio;
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         // FNV-1a over the samples, to prove that both builds make the same sound.
         sum = 0xcbf29ce484222325;
