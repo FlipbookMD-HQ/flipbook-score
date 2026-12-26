@@ -30,13 +30,14 @@ fn cycle(rule: &RhythmRule) -> Vec<Option<bool>> {
     }
 }
 
-/// Repeats a rhythm until `beats`.
-pub fn hits(rhythm: &Rhythm, beats: f64, random: &mut Random) -> Vec<Hit> {
+/// Repeats a rhythm between two beats. Its first step is on `from`.
+pub fn hits(rhythm: &Rhythm, from: f64, to: f64, random: &mut Random) -> Vec<Hit> {
     let cycle = cycle(&rhythm.rule);
     let mut hits: Vec<Hit> = Vec::new();
     for (index, step) in cycle.iter().cycle().enumerate() {
-        let beat = index as f64 * rhythm.step;
-        if beat >= beats {
+        let beat = from + index as f64 * rhythm.step;
+        // A hit exactly on the end belongs to what comes next, even after rounding.
+        if beat >= to - 1e-9 {
             break;
         }
         let Some(accent) = *step else { continue };
@@ -44,7 +45,7 @@ pub fn hits(rhythm: &Rhythm, beats: f64, random: &mut Random) -> Vec<Hit> {
         if random.unit() < rhythm.chance {
             hits.push(Hit {
                 beat,
-                gap: beats - beat,
+                gap: to - beat,
                 accent,
             });
         }
@@ -107,7 +108,7 @@ mod tests {
                 pattern: "x.X".into(),
             },
         };
-        let hits = hits(&rhythm, 3.0, &mut Random::new(1, "a"));
+        let hits = hits(&rhythm, 0.0, 3.0, &mut Random::new(1, "a"));
         let got: Vec<_> = hits.iter().map(|h| (h.beat, h.gap, h.accent)).collect();
         assert_eq!(
             got,
@@ -118,5 +119,8 @@ mod tests {
                 (2.5, 0.5, true)
             ]
         );
+        let later = super::hits(&rhythm, 4.0, 5.2, &mut Random::new(1, "a"));
+        assert_eq!(later.iter().map(|h| h.beat).collect::<Vec<_>>(), [4.0, 5.0]);
+        assert!((later[1].gap - 0.2).abs() < 1e-12);
     }
 }

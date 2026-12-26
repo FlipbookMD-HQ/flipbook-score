@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 pub const MAX_SECONDS: f64 = 60.0;
 pub const MAX_NOTES: usize = 100_000;
 const MAX_PARTS: usize = 32;
+const MAX_BEAT: f64 = 1000.0;
 
 /// A score as the TypeScript reader sends it: checked, with every default filled in.
 #[derive(Debug, Deserialize)]
@@ -14,10 +15,27 @@ pub struct Score {
     pub seed: u32,
     pub duration: f64,
     pub beats_per_bar: u32,
-    pub bpm: f64,
+    pub tempo: Vec<TempoPoint>,
     pub scale: Scale,
     pub sounds: BTreeMap<String, Sound>,
     pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Curve {
+    /// Jumps to the new tempo.
+    Step,
+    /// Moves to it gradually from the point before.
+    Linear,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TempoPoint {
+    pub beat: f64,
+    pub bpm: f64,
+    pub curve: Curve,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +90,12 @@ pub struct Part {
     pub sound: String,
     pub rhythm: Rhythm,
     pub melody: Melody,
+    /// The beats where the part starts and stops. Without `to`, it plays until the track ends.
+    pub from: f64,
+    pub to: Option<f64>,
+    pub gain: f64,
+    /// From -1, left, to 1, right.
+    pub pan: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,7 +179,14 @@ impl Score {
             return fail("duration must be more than 0".into());
         }
         within("duration".into(), self.duration, 0.0, MAX_SECONDS)?;
-        within("bpm".into(), self.bpm, 20.0, 300.0)?;
+        within("tempo".into(), self.tempo.len() as f64, 1.0, 64.0)?;
+        for (i, point) in self.tempo.iter().enumerate() {
+            within(format!("tempo[{i}].bpm"), point.bpm, 20.0, 300.0)?;
+            within(format!("tempo[{i}].beat"), point.beat, 0.0, MAX_BEAT)?;
+        }
+        if self.tempo[0].beat != 0.0 || self.tempo.windows(2).any(|w| w[0].beat >= w[1].beat) {
+            return fail("tempo must start at beat 0 and go up".into());
+        }
         within("beatsPerBar".into(), self.beats_per_bar.into(), 1.0, 16.0)?;
         within("scale.root".into(), self.scale.root.into(), 0.0, 127.0)?;
         within(
@@ -164,8 +195,15 @@ impl Score {
             1.0,
             MAX_PARTS as f64,
         )?;
-        for (i, Part { rhythm, melody, .. }) in self.parts.iter().enumerate() {
+        for (i, part) in self.parts.iter().enumerate() {
+            let Part { rhythm, melody, .. } = part;
             let at = |field: &str| format!("parts[{i}].{field}");
+            within(at("gain"), part.gain, 0.0, 4.0)?;
+            within(at("pan"), part.pan, -1.0, 1.0)?;
+            within(at("from"), part.from, 0.0, MAX_BEAT)?;
+            if part.to.is_some_and(|to| to.is_nan() || to <= part.from) {
+                return fail(at("to") + " must be after from");
+            }
             within(at("rhythm.step"), rhythm.step, 0.0625, 16.0)?;
             within(at("rhythm.gate"), rhythm.gate, 0.05, 1.0)?;
             within(at("rhythm.chance"), rhythm.chance, 0.0, 1.0)?;
