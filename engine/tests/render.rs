@@ -318,3 +318,32 @@ fn notes_past_the_end_fade_out_and_are_reported() {
     // Ending the part at beat 4, 2 seconds, leaves room for the release.
     assert!(play(r#","to":4"#).trimmed.is_empty());
 }
+
+#[test]
+fn energy_follows_each_part() {
+    let muted = part("b", EVEN, RULES[0]).replace(r#""gain":1"#, r#""gain":0"#);
+    let once = r#"{"rule":"steps","pattern":"x...","step":1,"gate":1,"chance":1}"#;
+    let parts = format!("{},{muted}", part("a", once, RULES[0]));
+    let audio = render(score(1, "minor", 1.99, &parts).as_bytes())
+        .unwrap()
+        .audio;
+    let energy = audio.energy;
+    assert_eq!((energy.rate, energy.mix.len()), (60, 120));
+    let a = &energy.parts["a"];
+    assert!(a.iter().all(|v| (0.0..=1.0).contains(v)) && a.contains(&1.0));
+    assert!(
+        a[1] > 0.5 && a[50] < 0.2 && a[100] == 0.0,
+        "loud at the hit, then silent"
+    );
+    assert_eq!(&energy.mix, a);
+    assert!(energy.parts["b"].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn whole_beats_are_listed() {
+    let json = score(1, "minor", 2.0, &part("a", HELD, RULES[0]));
+    assert_eq!(
+        render(json.as_bytes()).unwrap().beat_times,
+        [0.0, 0.5, 1.0, 1.5]
+    );
+}

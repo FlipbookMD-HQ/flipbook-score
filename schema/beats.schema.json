@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Flipbook Score timing map, version 1",
+  "description": "beats.json, written beside track.wav. Times are seconds from the first audio sample. Lists are sorted by time. Readers must ignore fields they do not know.",
+  "type": "object",
+  "required": ["version", "duration", "audio", "beats", "notes", "energy"],
+  "properties": {
+    "version": { "const": 1 },
+    "duration": { "type": "number", "exclusiveMinimum": 0, "maximum": 60 },
+    "audio": {
+      "description": "The audio these times belong to. Compare the checksum before using them.",
+      "type": "object",
+      "required": ["file", "sampleRate", "sha256"],
+      "properties": {
+        "file": { "description": "Relative to this file.", "type": "string", "minLength": 1 },
+        "sampleRate": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["index", "time", "bar", "beat"],
+        "properties": {
+          "index": { "description": "Counts from the start of the track.", "type": "integer", "minimum": 0 },
+          "time": { "$ref": "#/$defs/seconds" },
+          "bar": { "type": "integer", "minimum": 0 },
+          "beat": { "description": "Counts from the start of its bar.", "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["part", "time", "duration", "pitch", "velocity"],
+        "properties": {
+          "part": { "type": "string", "minLength": 1 },
+          "time": { "$ref": "#/$defs/seconds" },
+          "duration": { "$ref": "#/$defs/seconds" },
+          "pitch": { "description": "MIDI note number.", "type": "integer", "minimum": 0, "maximum": 127 },
+          "velocity": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "energy": {
+      "description": "How strong the sound is over time. The mix and each part reach 1 at their own loudest moment; silence is 0.",
+      "type": "object",
+      "required": ["rate", "mix", "parts"],
+      "properties": {
+        "rate": { "description": "Values per second.", "type": "number", "exclusiveMinimum": 0 },
+        "mix": { "$ref": "#/$defs/levels" },
+        "parts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/levels" } }
+      }
+    }
+  },
+  "$defs": {
+    "seconds": { "type": "number", "minimum": 0 },
+    "levels": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 } }
+  }
+}

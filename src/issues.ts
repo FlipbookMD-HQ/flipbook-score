@@ -9,6 +9,7 @@ export type IssueCode =
   | "PATH_OUTSIDE_PROJECT"
   | "ASSET_MISSING"
   | "WRITE_FAILED"
+  | "CANCELLED"
   | "USAGE_INVALID";
 
 export interface Issue {

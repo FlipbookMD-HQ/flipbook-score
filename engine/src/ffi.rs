@@ -15,6 +15,8 @@ pub struct Output {
     right: *const f32,
     /// Frames per channel.
     length: u32,
+    midi: *const u8,
+    midi_length: u32,
 }
 
 impl Output {
@@ -27,6 +29,8 @@ impl Output {
             left: std::ptr::null(),
             right: std::ptr::null(),
             length: 0,
+            midi: std::ptr::null(),
+            midi_length: 0,
         }
     }
 }
@@ -51,9 +55,11 @@ pub unsafe extern "C" fn score_render(input: *const u8, length: usize) -> *const
             length: track.audio.left.len() as u32,
             left: leak(track.audio.left),
             right: leak(track.audio.right),
+            midi_length: track.midi.len() as u32,
+            midi: leak(track.midi),
             ..Output::new(
                 0,
-                &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain, "trimmed": track.audio.trimmed, "beats": track.beats }),
+                &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain, "trimmed": track.audio.trimmed, "beats": track.beats, "beatTimes": track.beat_times, "energy": track.audio.energy }),
             )
         },
         Err(error) => Output::new(1, &error),
