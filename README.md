@@ -2,7 +2,7 @@
 
 Music from mathematical rules for Flipbook.
 
-**Status:** early development. Scores make notes and play them with four kinds of mathematical sound. Effects, mixing and the final export come next.
+**Status:** early development. Scores make finished stereo tracks from rules, four kinds of mathematical sound and tempo changes. The final export, with the timing file for Flipbook Motion, comes next.
 
 The engine is written in Rust and runs as WebAssembly. It has no access to files, the network, the clock or random numbers, and the same input always gives the same samples. See [engine speed](docs/engine-speed.md).
 
@@ -10,7 +10,7 @@ The engine is written in Rust and runs as WebAssembly. It has no access to files
 
 ```sh
 flipbook score check examples/first.score.yml
-flipbook score export examples/band.score.yml      # writes examples/build/preview.wav
+flipbook score export examples/track.score.yml     # writes examples/build/preview.wav
 ```
 
 A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhythm rule with a melody rule:
@@ -30,6 +30,16 @@ A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhyt
 The same seed always gives the same notes. Another seed gives other notes in the same scale. See the [example](examples/first.score.yml).
 
 Each part can have its own sound, built from waves, springs or noise. See [sounds](docs/sounds.md).
+
+### Arrange a track
+
+Beats follow the tempo, so every part stays together. [examples/track.score.yml](examples/track.score.yml) uses all of them.
+
+- **Sections:** `from` and `to` say when a part starts and stops. A part without `to` plays until the track ends.
+- **Mix:** `gain` is the volume, where 1 changes nothing. `pan` goes from -1, left, to 1, right.
+- **Tempo:** a list such as `[{ beat: 0, bpm: 100 }, { beat: 16, bpm: 124, curve: linear }]`. `linear` changes gradually from the tempo before it; `step`, the default, jumps.
+
+Notes that still sound when the track ends are faded out, with a warning that names the parts.
 
 ## Develop
 

@@ -53,7 +53,7 @@ pub unsafe extern "C" fn score_render(input: *const u8, length: usize) -> *const
             right: leak(track.audio.right),
             ..Output::new(
                 0,
-                &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain }),
+                &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain, "trimmed": track.audio.trimmed, "beats": track.beats }),
             )
         },
         Err(error) => Output::new(1, &error),
