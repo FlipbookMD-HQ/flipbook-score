@@ -12,6 +12,9 @@ pub struct Output {
     second: *const u8,
     /// Frames per channel, or the length of the message in bytes.
     length: u32,
+    /// The notes as JSON.
+    notes: *const u8,
+    notes_length: u32,
 }
 
 fn leak<T>(data: Vec<T>) -> *const u8 {
@@ -30,12 +33,17 @@ pub extern "C" fn score_alloc(length: usize) -> *mut u8 {
 pub unsafe extern "C" fn score_render(input: *const u8, length: usize) -> *const Output {
     let json = std::slice::from_raw_parts(input, length);
     let output = match render(json) {
-        Ok(audio) => Output {
-            status: 0,
-            length: audio.left.len() as u32,
-            first: leak(audio.left),
-            second: leak(audio.right),
-        },
+        Ok(track) => {
+            let notes = serde_json::to_vec(&track.notes).unwrap_or_default();
+            Output {
+                status: 0,
+                length: track.audio.left.len() as u32,
+                first: leak(track.audio.left),
+                second: leak(track.audio.right),
+                notes_length: notes.len() as u32,
+                notes: leak(notes),
+            }
+        }
         Err(error) => {
             let message = error.0.into_bytes();
             Output {
@@ -43,6 +51,8 @@ pub unsafe extern "C" fn score_render(input: *const u8, length: usize) -> *const
                 length: message.len() as u32,
                 first: leak(message),
                 second: std::ptr::null(),
+                notes: std::ptr::null(),
+                notes_length: 0,
             }
         }
     };

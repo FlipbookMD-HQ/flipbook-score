@@ -8,20 +8,16 @@ import { cargo } from "./cargo.mjs";
 const RUNS = 9;
 const DURATION = 15;
 const RATE = 48000;
-// A busy 15-second track: 16 parts playing eighth notes that overlap.
-const notes = [];
-for (let part = 0; part < 16; part++) {
-  for (let i = 0; i < 60; i++) {
-    notes.push({
-      time: i * 0.25,
-      duration: 0.5,
-      pitch: 36 + ((part * 5 + i * 7) % 48),
-      velocity: 0.5,
-      pan: part / 8 - 1,
-    });
-  }
-}
-const json = Buffer.from(JSON.stringify({ duration: DURATION, notes }));
+// A busy 15-second track: 16 parts playing overlapping eighth notes.
+const parts = Array.from({ length: 16 }, (_, i) => ({
+  id: `p${i}`,
+  rhythm: { rule: "euclidean", pulses: 16, steps: 16, rotate: 0, step: 0.5, gate: 1, chance: 1 },
+  melody: { rule: "markov", order: 1, octaves: 4, octave: i % 2 },
+}));
+const scale = { root: 36, mode: "minor" };
+const json = Buffer.from(
+  JSON.stringify({ seed: 1, duration: DURATION, beatsPerBar: 4, bpm: 60, scale, parts }),
+);
 
 const median = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
 const fnv = (channels) => {
@@ -38,6 +34,7 @@ async function webAssembly() {
   const module = await WebAssembly.compile(readFileSync(new URL("../wasm/engine.wasm", import.meta.url)));
   const times = [];
   let hash;
+  let notes;
   for (let run = 0; run < RUNS; run++) {
     const { exports } = await WebAssembly.instantiate(module, {});
     const start = performance.now();
@@ -45,11 +42,12 @@ async function webAssembly() {
     new Uint8Array(exports.memory.buffer, at, json.length).set(json);
     const output = exports.score_render(at, json.length);
     times.push(performance.now() - start);
-    const [status, left, right, length] = new Uint32Array(exports.memory.buffer, output, 4);
+    const [status, left, right, length, notesAt, size] = new Uint32Array(exports.memory.buffer, output, 6);
     if (status !== 0) throw new Error("The engine failed");
     hash ??= fnv([left, right].map((from) => new Float32Array(exports.memory.buffer, from, length)));
+    notes ??= JSON.parse(Buffer.from(exports.memory.buffer, notesAt, size).toString());
   }
-  return { times, hash };
+  return { times, hash, notes };
 }
 
 function sine(turns) {
@@ -65,24 +63,20 @@ function sine(turns) {
   return x < 0 ? -folded * series : folded * series;
 }
 
-/** The same algorithm as engine/src/render.rs, without the input checks. */
-function javaScript() {
+/** The same algorithm as engine/src/render.rs, from notes to samples. */
+function javaScript(notes) {
   const times = [];
   const block = new Float64Array(256);
   const step = Math.exp(-3 / RATE);
   for (let run = 0; run < RUNS; run++) {
     const start = performance.now();
-    const input = JSON.parse(json);
-    const frames = Math.round(input.duration * RATE);
-    const left = new Float64Array(frames);
-    const right = new Float64Array(frames);
-    for (const note of input.notes) {
+    const frames = Math.round(DURATION * RATE);
+    const mix = new Float64Array(frames);
+    for (const note of notes) {
       const freq = 440 * 2 ** ((note.pitch - 69) / 12);
       const first = Math.round(note.time * RATE);
       const count = Math.min(Math.round(note.duration * RATE), frames - first);
-      const angle = ((note.pan + 1) * Math.PI) / 4;
-      const gainLeft = note.velocity * 0.2 * Math.cos(angle);
-      const gainRight = note.velocity * 0.2 * Math.sin(angle);
+      const gain = note.velocity * 0.2;
       let partials = 0;
       while (partials < 6 && freq * (partials + 1) < RATE / 2) partials++;
       let level = 1;
@@ -97,16 +91,14 @@ function javaScript() {
           const fade = Math.max(0, Math.min(1, t / 0.005, (note.duration - t) / 0.03));
           const value = block[i] * level * fade;
           level *= step;
-          left[first + offset + i] += value * gainLeft;
-          right[first + offset + i] += value * gainRight;
+          mix[first + offset + i] += value * gain;
         }
       }
     }
     let peak = 0;
-    for (let i = 0; i < frames; i++) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
-    const gain = peak > 0.98 ? 0.98 / peak : 1;
-    Float32Array.from(left, (v) => v * gain);
-    Float32Array.from(right, (v) => v * gain);
+    for (let i = 0; i < frames; i++) peak = Math.max(peak, Math.abs(mix[i]));
+    const level = peak > 0.98 ? 0.98 / peak : 1;
+    Float32Array.from(mix, (v) => v * level).slice();
     times.push(performance.now() - start);
   }
   return { times };
@@ -124,14 +116,15 @@ function native() {
   }
 }
 
+const wasm = await webAssembly();
 const results = {
   "Native Rust": native(),
-  "WebAssembly in Node": await webAssembly(),
-  "Plain JavaScript": javaScript(),
+  "WebAssembly in Node": wasm,
+  "Plain JavaScript": javaScript(wasm.notes),
 };
 const base = median(results["Native Rust"].times);
 console.log(
-  `${cpus()[0].model}, Node ${process.versions.node}, ${notes.length} notes, ${DURATION} s, ${RUNS} runs\n`,
+  `${cpus()[0].model}, Node ${process.versions.node}, ${wasm.notes.length} notes, ${DURATION} s, ${RUNS} runs\n`,
 );
 console.log("| Build | Median | Fastest | Slowest | Against native |\n| --- | --- | --- | --- | --- |");
 for (const [name, { times }] of Object.entries(results)) {

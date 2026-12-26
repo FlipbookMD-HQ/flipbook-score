@@ -1,0 +1,209 @@
+use crate::ScoreError;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_SECONDS: f64 = 60.0;
+pub const MAX_NOTES: usize = 100_000;
+const MAX_PARTS: usize = 32;
+
+/// A score as the TypeScript reader sends it: checked, with every default filled in.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Score {
+    pub seed: u32,
+    pub duration: f64,
+    pub beats_per_bar: u32,
+    pub bpm: f64,
+    pub scale: Scale,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scale {
+    /// MIDI note number.
+    pub root: i32,
+    pub mode: Mode,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Major,
+    Minor,
+    HarmonicMinor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+    WholeTone,
+    Chromatic,
+}
+
+impl Mode {
+    /// Semitones above the root within one octave.
+    pub fn intervals(self) -> &'static [i32] {
+        match self {
+            Mode::Major => &[0, 2, 4, 5, 7, 9, 11],
+            Mode::Minor => &[0, 2, 3, 5, 7, 8, 10],
+            Mode::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            Mode::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            Mode::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            Mode::Lydian => &[0, 2, 4, 6, 7, 9, 11],
+            Mode::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            Mode::MajorPentatonic => &[0, 2, 4, 7, 9],
+            Mode::MinorPentatonic => &[0, 3, 5, 7, 10],
+            Mode::Blues => &[0, 3, 5, 6, 7, 10],
+            Mode::WholeTone => &[0, 2, 4, 6, 8, 10],
+            Mode::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub id: String,
+    pub rhythm: Rhythm,
+    pub melody: Melody,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Rhythm {
+    /// Beats from one step to the next.
+    pub step: f64,
+    /// How much of the time until the next hit a note fills.
+    pub gate: f64,
+    /// How likely each hit is to play.
+    pub chance: f64,
+    #[serde(flatten)]
+    pub rule: RhythmRule,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "rule", rename_all = "lowercase")]
+pub enum RhythmRule {
+    Euclidean {
+        pulses: usize,
+        steps: usize,
+        rotate: usize,
+    },
+    /// `x` plays, `X` plays louder and `.` rests.
+    Steps { pattern: String },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Melody {
+    /// Octaves up or down from the scale's root.
+    pub octave: i32,
+    #[serde(flatten)]
+    pub rule: MelodyRule,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "rule", rename_all = "lowercase")]
+pub enum MelodyRule {
+    Markov {
+        order: u32,
+        octaves: usize,
+    },
+    Logistic {
+        r: f64,
+        octaves: usize,
+    },
+    Lsystem {
+        axiom: String,
+        grammar: BTreeMap<char, String>,
+        iterations: u32,
+        octaves: usize,
+    },
+    /// MIDI note numbers, repeated from the start when they run out.
+    Notes {
+        notes: Vec<i32>,
+    },
+}
+
+/// Times are in seconds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Note {
+    pub part: String,
+    pub time: f64,
+    pub duration: f64,
+    /// MIDI note number; 69 is A4, 440 Hz.
+    pub pitch: i32,
+    pub velocity: f64,
+}
+
+impl Score {
+    /// The reader explains mistakes better. These checks keep the engine safe on its own.
+    pub fn check(&self) -> Result<(), ScoreError> {
+        let within = |name: String, value: f64, min: f64, max: f64| {
+            if (min..=max).contains(&value) {
+                Ok(())
+            } else {
+                Err(ScoreError(format!("{name} must be from {min} to {max}")))
+            }
+        };
+        let fail = |message: String| Err(ScoreError(message));
+        if self.duration <= 0.0 {
+            return fail("duration must be more than 0".into());
+        }
+        within("duration".into(), self.duration, 0.0, MAX_SECONDS)?;
+        within("bpm".into(), self.bpm, 20.0, 300.0)?;
+        within("beatsPerBar".into(), self.beats_per_bar.into(), 1.0, 16.0)?;
+        within("scale.root".into(), self.scale.root.into(), 0.0, 127.0)?;
+        within(
+            "parts".into(),
+            self.parts.len() as f64,
+            1.0,
+            MAX_PARTS as f64,
+        )?;
+        for (i, Part { rhythm, melody, .. }) in self.parts.iter().enumerate() {
+            let at = |field: &str| format!("parts[{i}].{field}");
+            within(at("rhythm.step"), rhythm.step, 0.0625, 16.0)?;
+            within(at("rhythm.gate"), rhythm.gate, 0.05, 1.0)?;
+            within(at("rhythm.chance"), rhythm.chance, 0.0, 1.0)?;
+            match &rhythm.rule {
+                RhythmRule::Euclidean { pulses, steps, .. } => {
+                    within(at("rhythm.steps"), *steps as f64, 1.0, 64.0)?;
+                    within(at("rhythm.pulses"), *pulses as f64, 0.0, *steps as f64)?;
+                }
+                RhythmRule::Steps { pattern } => {
+                    within(at("rhythm.pattern"), pattern.len() as f64, 1.0, 256.0)?;
+                    if !pattern.chars().all(|c| "xX.".contains(c)) {
+                        return fail(at("rhythm.pattern") + " must use only x, X and .");
+                    }
+                }
+            }
+            within(at("melody.octave"), melody.octave.into(), -4.0, 4.0)?;
+            match &melody.rule {
+                MelodyRule::Markov { order, octaves } => {
+                    within(at("melody.order"), (*order).into(), 1.0, 2.0)?;
+                    within(at("melody.octaves"), *octaves as f64, 1.0, 4.0)?;
+                }
+                MelodyRule::Logistic { r, octaves } => {
+                    within(at("melody.r"), *r, 3.0, 4.0)?;
+                    within(at("melody.octaves"), *octaves as f64, 1.0, 4.0)?;
+                }
+                MelodyRule::Lsystem {
+                    iterations,
+                    octaves,
+                    ..
+                } => {
+                    within(at("melody.iterations"), (*iterations).into(), 0.0, 12.0)?;
+                    within(at("melody.octaves"), *octaves as f64, 1.0, 4.0)?;
+                }
+                MelodyRule::Notes { notes } => {
+                    within(at("melody.notes"), notes.len() as f64, 1.0, 1000.0)?;
+                    if !notes.iter().all(|n| (0..=127).contains(n)) {
+                        return fail(at("melody.notes") + " must be from 0 to 127");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

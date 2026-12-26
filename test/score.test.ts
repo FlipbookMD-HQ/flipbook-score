@@ -1,0 +1,160 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { loadScore, ScoreError } from "../src/index.js";
+import { parseNote } from "../src/score.js";
+import { folder, yaml } from "./helpers.js";
+
+const load = async (text: string) =>
+  loadScore(path.join(await folder({ "a.score.yml": text }), "a.score.yml"));
+const issues = async (text: string) => {
+  const error = await load(text).then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(ScoreError);
+  return (error as ScoreError).issues;
+};
+
+describe("score files", () => {
+  it("fills in defaults", async () => {
+    const { score, file } = await load(yaml());
+    expect(file).toBe("a.score.yml");
+    expect(score).toEqual({
+      seed: 7,
+      duration: 2,
+      beatsPerBar: 4,
+      bpm: 120,
+      scale: { root: 57, mode: "minor_pentatonic" },
+      parts: [
+        {
+          id: "lead",
+          rhythm: { rule: "euclidean", pulses: 5, steps: 16, rotate: 0, step: 0.25, gate: 0.9, chance: 1 },
+          melody: { rule: "markov", order: 1, octaves: 2, octave: 0 },
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ["steps", { rhythm: '{ rule: steps, pattern: "x..X", step: 0.5, gate: 0.5, chance: 0.5 }' }],
+    ["logistic", { melody: "{ rule: logistic, r: 3.7 }" }],
+    ["lsystem", { melody: "{ rule: lsystem, axiom: A, grammar: { A: A+B, B: A-- }, iterations: 3 }" }],
+    ["notes", { melody: "{ rule: notes, notes: [A3, C#4, Bb2] }" }],
+  ])("reads the %s rule", async (_name, change) => {
+    await expect(load(yaml(change))).resolves.toBeDefined();
+  });
+
+  it("names notes", () => {
+    expect(["A4", "C4", "C#4", "Db4", "Cb4", "B3", "C-1", "G9"].map(parseNote)).toEqual([
+      69, 60, 61, 61, 59, 59, 0, 127,
+    ]);
+    expect(["H2", "A", "a4", "G#9", "Cb-1", "A10", 4, null].map(parseNote)).toEqual(Array(8).fill(null));
+  });
+
+  it("reports every mistake together, with line, field and fix", async () => {
+    const found = await issues(
+      yaml({ head: "sede: 1", rhythm: "{ rule: euclidean, pulses: 17, steps: 16 }", duration: "61" }),
+    );
+    expect(found).toEqual([
+      expect.objectContaining({ path: "sede", line: 5, hint: 'Did you mean "seed"?' }),
+      expect.objectContaining({ path: "duration", line: 3, hint: expect.stringContaining("at most 60") }),
+      expect.objectContaining({
+        path: "parts[0].rhythm.pulses",
+        hint: expect.stringContaining("at most 16"),
+      }),
+    ]);
+    expect(found.every((issue) => issue.code === "SCORE_INVALID" && issue.file === "a.score.yml")).toBe(true);
+  });
+
+  it.each([
+    ["an unknown rule", { rhythm: "{ rule: euclidian, pulses: 3, steps: 8 }" }, "rhythm.rule", '"euclidean"'],
+    ["a missing rhythm field", { rhythm: "{ rule: euclidean, steps: 8 }" }, "rhythm.pulses", "whole number"],
+    [
+      "a field of another rule",
+      { rhythm: "{ rule: steps, pattern: x, pulses: 3 }" },
+      "rhythm.pulses",
+      "Use one of",
+    ],
+    ["a bad pattern", { rhythm: "{ rule: steps, pattern: x-x }" }, "rhythm.pattern", "x to play"],
+    ["a chance above 1", { rhythm: "{ rule: steps, pattern: x, chance: 2 }" }, "rhythm.chance", "at most 1"],
+    ["too many octaves", { melody: "{ rule: markov, octaves: 5 }" }, "melody.octaves", "at most 4"],
+    ["r outside its range", { melody: "{ rule: logistic, r: 4.1 }" }, "melody.r", "at most 4"],
+    ["a wrong symbol", { melody: "{ rule: lsystem, axiom: A1, grammar: {} }" }, "melody.axiom", "+ to go up"],
+    [
+      "a wrong grammar key",
+      { melody: "{ rule: lsystem, axiom: A, grammar: { AB: A } }" },
+      "melody.grammar.AB",
+      "Use",
+    ],
+    ["a missing grammar", { melody: "{ rule: lsystem, axiom: A }" }, "melody.grammar", "Add what"],
+    ["a wrong note", { melody: "{ rule: notes, notes: [A3, H3] }" }, "melody.notes[1]", "such as A2"],
+    ["no notes", { melody: "{ rule: notes, notes: [] }" }, "melody.notes", "Add notes"],
+  ])("explains %s", async (_name, change, at, hint) => {
+    const [issue] = await issues(yaml(change));
+    expect(issue).toMatchObject({ code: "SCORE_INVALID", path: `parts[0].${at}` });
+    expect(issue?.line).toBeGreaterThan(5);
+    if (at !== "melody.grammar.AB") expect(issue?.hint).toContain(hint);
+  });
+
+  it.each([
+    ["an unknown scale", { scale: "{ root: A3, mode: minr }" }, "scale.mode", '"minor"'],
+    ["a wrong root", { scale: "{ root: X3, mode: minor }" }, "scale.root", "such as A2"],
+    ["no duration", { duration: "" }, "duration", "more than 0"],
+    ["a tempo that is too fast", { head: "tempo: [{ beat: 0, bpm: 301 }]" }, "tempo[0].bpm", "at most 300"],
+    [
+      "tempo changes",
+      { head: "tempo: [{ beat: 0, bpm: 90 }, { beat: 4, bpm: 120 }]" },
+      "tempo[1]",
+      "one tempo",
+    ],
+  ])("explains %s", async (_name, change, at, hint) => {
+    const [issue] = await issues(yaml(change));
+    expect(issue).toMatchObject({ code: "SCORE_INVALID", path: at });
+    expect(issue?.hint).toContain(hint);
+  });
+
+  it("enforces ids and the number of parts", async () => {
+    const part = (id: string) =>
+      `  - { id: ${id}, rhythm: { rule: steps, pattern: x }, melody: { rule: markov } }\n`;
+    const head = "version: 1\nseed: 1\nduration: 1\nscale: { root: A3, mode: minor }\nparts:";
+    expect((await issues(`${head}\n${part("a")}${part("a")}`))[0]?.path).toBe("parts[1].id");
+    expect((await issues(`${head}\n${part("1a")}`))[0]?.path).toBe("parts[0].id");
+    expect((await issues(`${head} []\n`))[0]?.message).toContain("no parts");
+    const many = Array.from({ length: 33 }, (_, i) => part(`p${i}`)).join("");
+    expect((await issues(`${head}\n${many}`))[0]?.message).toContain("too many");
+  });
+
+  it("refuses a newer version and unreadable files", async () => {
+    expect((await issues("version: 2\n"))[0]?.code).toBe("VERSION_UNSUPPORTED");
+    for (const text of ["", "- a\n", "a: [1", "version: 1\nversion: 1\n"]) {
+      expect((await issues(text))[0]?.code).toBe("SCORE_INVALID");
+    }
+  });
+});
+
+describe("projects", () => {
+  const project = (score: string) =>
+    folder({ "project.yml": `version: 1\ntitle: x\n${score}`, "a.score.yml": yaml() });
+
+  it("finds the score named by the project", async () => {
+    const dir = await project("score: a.score.yml\n");
+    expect(await loadScore(dir)).toMatchObject({ root: dir, file: "a.score.yml" });
+  });
+
+  it.each([
+    ["no score", "", "PROJECT_INVALID"],
+    ["a wrong file type", "score: a.yml\n", "PROJECT_INVALID"],
+    ["a missing file", "score: b.score.yml\n", "ASSET_MISSING"],
+    ["a file outside", "score: ../b.score.yml\n", "PATH_OUTSIDE_PROJECT"],
+  ])("explains %s", async (_name, text, code) => {
+    await expect(loadScore(await project(text))).rejects.toMatchObject({ issues: [{ code }] });
+  });
+
+  it("does not follow a link out of the project", async () => {
+    const dir = await project("score: link.score.yml\n");
+    const outside = await folder({ "b.score.yml": yaml() });
+    await fs.symlink(path.join(outside, "b.score.yml"), path.join(dir, "link.score.yml"));
+    await expect(loadScore(dir)).rejects.toMatchObject({ issues: [{ code: "PATH_OUTSIDE_PROJECT" }] });
+  });
+});
