@@ -184,7 +184,7 @@ describe("commands", () => {
       err: expect.stringContaining("[LEVEL_REDUCED]"),
     });
     const { left, warnings } = await renderScore((await loadScore(file)).score);
-    expect(warnings).toHaveLength(1);
+    expect(warnings.map(({ code }) => code)).toContain("LEVEL_REDUCED");
     expect(left.reduce((max, v) => Math.max(max, Math.abs(v)), 0)).toBeCloseTo(0.98, 5);
   });
 });
