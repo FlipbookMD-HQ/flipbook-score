@@ -88,6 +88,7 @@ parts:
   - {
       id: kick,
       sound: kick,
+      gain: 0.85,
       from: 8,
       to: 24,
       rhythm: { rule: steps, pattern: "X...x...X..x...." },
@@ -126,6 +127,7 @@ parts:
   - {
       id: last-kick,
       sound: kick,
+      gain: 0.85,
       from: 24,
       to: 28,
       rhythm: { rule: steps, pattern: X, step: 4 },
