@@ -1,24 +1,38 @@
 //! The WebAssembly boundary. The host makes a new instance for each render and then drops it, so
 //! nothing here is freed: the whole memory goes away with the instance.
 
-use crate::render;
+use crate::{render, Formula, ScoreError};
+use serde::Serialize;
 
 /// What `score_render` returns: 32-bit values the host reads from memory.
 #[repr(C)]
 pub struct Output {
-    /// 0 is audio, 1 is an error message in UTF-8.
+    /// 0 is a result, 1 is an error. `text` is JSON and explains either one.
     status: u32,
-    first: *const u8,
-    second: *const u8,
-    /// Frames per channel, or the length of the message in bytes.
+    text: *const u8,
+    text_length: u32,
+    left: *const f32,
+    right: *const f32,
+    /// Frames per channel.
     length: u32,
-    /// The notes as JSON.
-    notes: *const u8,
-    notes_length: u32,
 }
 
-fn leak<T>(data: Vec<T>) -> *const u8 {
-    data.leak().as_ptr().cast()
+impl Output {
+    fn new(status: u32, data: &impl Serialize) -> Self {
+        let text = serde_json::to_vec(data).unwrap_or_default();
+        Self {
+            status,
+            text_length: text.len() as u32,
+            text: leak(text),
+            left: std::ptr::null(),
+            right: std::ptr::null(),
+            length: 0,
+        }
+    }
+}
+
+fn leak<T>(data: Vec<T>) -> *const T {
+    data.leak().as_ptr()
 }
 
 /// Reserves zeroed memory for the input.
@@ -33,28 +47,31 @@ pub extern "C" fn score_alloc(length: usize) -> *mut u8 {
 pub unsafe extern "C" fn score_render(input: *const u8, length: usize) -> *const Output {
     let json = std::slice::from_raw_parts(input, length);
     let output = match render(json) {
-        Ok(track) => {
-            let notes = serde_json::to_vec(&track.notes).unwrap_or_default();
-            Output {
-                status: 0,
-                length: track.audio.left.len() as u32,
-                first: leak(track.audio.left),
-                second: leak(track.audio.right),
-                notes_length: notes.len() as u32,
-                notes: leak(notes),
-            }
-        }
-        Err(error) => {
-            let message = error.0.into_bytes();
-            Output {
-                status: 1,
-                length: message.len() as u32,
-                first: leak(message),
-                second: std::ptr::null(),
-                notes: std::ptr::null(),
-                notes_length: 0,
-            }
-        }
+        Ok(track) => Output {
+            length: track.audio.left.len() as u32,
+            left: leak(track.audio.left),
+            right: leak(track.audio.right),
+            ..Output::new(
+                0,
+                &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain }),
+            )
+        },
+        Err(error) => Output::new(1, &error),
     };
     Box::leak(Box::new(output))
+}
+
+/// Reads a JSON list of formulas. The result has an error, or null, for each one.
+///
+/// # Safety
+/// `input` must come from `score_alloc(length)`.
+#[no_mangle]
+pub unsafe extern "C" fn score_formulas(input: *const u8, length: usize) -> *const Output {
+    let json = std::slice::from_raw_parts(input, length);
+    let formulas: Vec<String> = serde_json::from_slice(json).unwrap_or_default();
+    let errors: Vec<Option<ScoreError>> = formulas
+        .iter()
+        .map(|text| Formula::parse(text).err())
+        .collect();
+    Box::leak(Box::new(Output::new(0, &errors)))
 }

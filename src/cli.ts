@@ -42,7 +42,10 @@ function parse(args: string[], options: ParseArgsConfig["options"]) {
 async function check(args: string[]): Promise<Result> {
   const { input } = parse(args, { json: { type: "boolean" } });
   const { file, score, warnings } = await loadScore(input);
-  return { files: [file], warnings, text: `${file} is ready (${score.parts.length} part(s))` };
+  // Some mistakes, such as dividing by zero, only happen while a note plays.
+  const track = await renderScore(score);
+  const text = `${file} is ready (${score.duration} s, ${track.notes.length} notes)`;
+  return { files: [file], warnings: [...warnings, ...track.warnings], text };
 }
 
 async function exportScore(args: string[]): Promise<Result> {
@@ -51,7 +54,11 @@ async function exportScore(args: string[]): Promise<Result> {
   const track = await renderScore(score);
   const file = await writePreview(track, (values.output as string | undefined) ?? path.join(root, "build"));
   const shown = path.relative(process.cwd(), file) || file;
-  return { files: [shown], warnings, text: `${shown} (${score.duration} s, ${track.notes.length} notes)` };
+  return {
+    files: [shown],
+    warnings: [...warnings, ...track.warnings],
+    text: `${shown} (${score.duration} s, ${track.notes.length} notes)`,
+  };
 }
 
 /** Runs `flipbook score <args>` and returns the exit code. The flipbook CLI calls this. */

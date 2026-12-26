@@ -11,9 +11,10 @@ pub fn notes(score: &Score) -> Result<Vec<Note>, ScoreError> {
         let random = |purpose: &str| Random::new(score.seed, &format!("{}/{purpose}", part.id));
         let hits = rhythm::hits(&part.rhythm, beats, &mut random("rhythm"));
         if notes.len() + hits.len() > MAX_NOTES {
-            return Err(ScoreError(format!(
-                "The score makes more than {MAX_NOTES} notes; use fewer parts or longer steps"
-            )));
+            return Err(ScoreError::score(
+                format!("The score makes more than {MAX_NOTES} notes."),
+                "Use fewer parts or longer steps.",
+            ));
         }
         let pitches = melody::pitches(
             &part.melody,

@@ -40,7 +40,7 @@ describe("renderScore", () => {
   it("explains a score the engine refuses, and keeps working", async () => {
     const melody = "{ rule: lsystem, axiom: A, grammar: { A: AAAAAAAAAA }, iterations: 12 }";
     await expect(renderScore(await score({ melody }))).rejects.toMatchObject({
-      issues: [{ code: "SCORE_INVALID", message: expect.stringContaining("fewer iterations") }],
+      issues: [{ code: "SCORE_INVALID", hint: expect.stringContaining("fewer iterations") }],
     });
     await expect(renderScore(await score())).resolves.toBeDefined();
   });
@@ -125,7 +125,36 @@ describe("commands", () => {
     },
   );
 
-  it("checks the example", async () => {
-    expect(await run("check", "examples/first.score.yml")).toMatchObject({ code: 0 });
+  it.each(["first", "band", "sounds/additive", "sounds/fm", "sounds/resonator", "sounds/noise"])(
+    "checks the example %s, which needs no turning down",
+    async (name) => {
+      expect(await run("check", `examples/${name}.score.yml`)).toMatchObject({ code: 0, err: "" });
+    },
+  );
+
+  it("finds a formula that fails while a note plays", async () => {
+    const head = 'sounds: { bad: { kind: fm, ratio: 1, index: "1 / t" } }';
+    const text = yaml({ head }).replace("- id: lead", "- id: lead\n    sound: bad");
+    const dir = await folder({ "a.score.yml": text });
+    for (const command of ["check", "export"]) {
+      const { code, err } = await run(command, path.join(dir, "a.score.yml"));
+      expect(code).toBe(1);
+      expect(err).toContain("[FORMULA_INVALID] sounds.bad.index");
+      expect(err).toContain("divides by zero 0.000 s");
+    }
+    expect(await fs.readdir(dir)).toEqual(["a.score.yml"]);
+  });
+
+  it("warns when the mix was too loud", async () => {
+    const head = "sounds: { loud: { kind: additive, partials: [10] } }";
+    const text = yaml({ head }).replace("- id: lead", "- id: lead\n    sound: loud");
+    const file = path.join(await folder({ "a.score.yml": text }), "a.score.yml");
+    expect(await run("check", file)).toMatchObject({
+      code: 0,
+      err: expect.stringContaining("[LEVEL_REDUCED]"),
+    });
+    const { left, warnings } = await renderScore((await loadScore(file)).score);
+    expect(warnings).toHaveLength(1);
+    expect(left.reduce((max, v) => Math.max(max, Math.abs(v)), 0)).toBeCloseTo(0.98, 5);
   });
 });
