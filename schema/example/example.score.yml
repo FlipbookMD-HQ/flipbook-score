@@ -1,0 +1,24 @@
+# The source of the example files here. Other projects use them to test that they can read a timing map.
+# Make them again with: npm run example
+version: 1
+seed: 1
+duration: 1
+beatsPerBar: 2
+scale: { root: A2, mode: minor_pentatonic }
+tempo:
+  - { beat: 0, bpm: 180 }
+  - { beat: 3, bpm: 240, curve: linear }
+parts:
+  - {
+      id: lead,
+      to: 3,
+      rhythm: { rule: euclidean, pulses: 3, steps: 4, step: 0.5 },
+      melody: { rule: markov, octave: 1 },
+    }
+  - {
+      id: bass,
+      to: 3,
+      pan: -0.5,
+      rhythm: { rule: steps, pattern: x, step: 1 },
+      melody: { rule: notes, notes: [A2, E3] },
+    }

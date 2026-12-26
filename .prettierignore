@@ -3,3 +3,4 @@ wasm/
 target/
 engine/
 package-lock.json
+schema/example/beats.json

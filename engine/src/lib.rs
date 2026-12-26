@@ -7,6 +7,7 @@ mod error;
 mod ffi;
 mod formula;
 mod melody;
+mod midi;
 mod random;
 mod render;
 mod rhythm;
@@ -26,6 +27,9 @@ pub struct Track {
     pub audio: Audio,
     /// The beat where the track ends.
     pub beats: f64,
+    /// Seconds of every whole beat in the track.
+    pub beat_times: Vec<f64>,
+    pub midi: Vec<u8>,
 }
 
 /// Reads a score from JSON and makes its notes, sorted by time.
@@ -47,7 +51,10 @@ pub fn render(json: &[u8]) -> Result<Track, ScoreError> {
     let tempo = Tempo::new(&score.tempo);
     let audio = render::render(&score, &tempo, &notes)?;
     let beats = tempo.beat(score.duration);
+    let whole = (0..).map(f64::from).take_while(|beat| *beat < beats - 1e-9);
     Ok(Track {
+        beat_times: whole.map(|beat| tempo.time(beat)).collect(),
+        midi: midi::write(&score, &tempo, &notes),
         notes,
         audio,
         beats,

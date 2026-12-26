@@ -2,7 +2,7 @@
 
 Music from mathematical rules for Flipbook.
 
-**Status:** early development. Scores make finished stereo tracks from rules, four kinds of mathematical sound and tempo changes. The final export, with the timing file for Flipbook Motion, comes next.
+**Status:** early development. Scores make finished stereo tracks from rules, four kinds of mathematical sound and tempo changes. It exports audio, MIDI and a timing map for Flipbook Motion.
 
 The engine is written in Rust and runs as WebAssembly. It has no access to files, the network, the clock or random numbers, and the same input always gives the same samples. See [engine speed](docs/engine-speed.md).
 
@@ -10,7 +10,7 @@ The engine is written in Rust and runs as WebAssembly. It has no access to files
 
 ```sh
 flipbook score check examples/first.score.yml
-flipbook score export examples/track.score.yml     # writes examples/build/preview.wav
+flipbook score export examples/track.score.yml     # writes to examples/build/
 ```
 
 A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhythm rule with a melody rule:
@@ -40,6 +40,18 @@ Beats follow the tempo, so every part stays together. [examples/track.score.yml]
 - **Tempo:** a list such as `[{ beat: 0, bpm: 100 }, { beat: 16, bpm: 124, curve: linear }]`. `linear` changes gradually from the tempo before it; `step`, the default, jumps.
 
 Notes that still sound when the track ends are faded out, with a warning that names the parts.
+
+### Export
+
+`export` writes three files that belong together. If it fails or you cancel it, the earlier three stay as they were.
+
+| File         | What it is for                                                                                                    |
+| ------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `track.wav`  | The music: stereo, 48 kHz, 24-bit                                                                                 |
+| `track.mid`  | The notes and tempo, to edit in other music tools. It has no sounds, volume or stereo position                    |
+| `beats.json` | Beats, notes and energy in seconds, for Flipbook Motion. Its [schema](schema/beats.schema.json) is in the package |
+
+MIDI has no gradual tempo changes, so they become many small steps.
 
 ## Develop
 

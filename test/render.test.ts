@@ -17,8 +17,8 @@ describe("renderScore", () => {
   it("makes notes and sound of the requested length", async () => {
     const track = await renderScore(await score());
     expect([track.left.length, track.right.length]).toEqual([96000, 96000]);
-    expect(track.notes.length).toBeGreaterThan(3);
-    expect(track.notes[0]).toMatchObject({ part: "lead", time: 0 });
+    expect(track.timing.notes.length).toBeGreaterThan(3);
+    expect(track.timing.notes[0]).toMatchObject({ part: "lead", time: 0 });
     expect(track.left.some((v) => Math.abs(v) > 0.05)).toBe(true);
     expect(track.left.every((v) => Math.abs(v) <= 1)).toBe(true);
   });
@@ -27,7 +27,7 @@ describe("renderScore", () => {
     const base = await score({ duration: "10" });
     const [a, b, c] = await Promise.all([base, base, { ...base, seed: 8 }].map((s) => renderScore(s)));
     expect(a).toEqual(b);
-    expect(c!.notes.map((n) => n.pitch)).not.toEqual(a!.notes.map((n) => n.pitch));
+    expect(c!.timing.notes.map((n) => n.pitch)).not.toEqual(a!.timing.notes.map((n) => n.pitch));
   });
 
   it("knows every scale the reader accepts", async () => {
@@ -73,11 +73,11 @@ describe("commands", () => {
     const file = path.join(dir, "a.score.yml");
     expect(await run("check", file)).toMatchObject({ code: 0, err: "" });
     expect(await run("export", file)).toMatchObject({ code: 0, err: "" });
-    const first = await fs.readFile(path.join(dir, "build/preview.wav"));
+    const first = await fs.readFile(path.join(dir, "build/track.wav"));
     expect(first.length).toBe(44 + 2 * 48000 * 6);
     await run("export", file);
-    expect((await fs.readFile(path.join(dir, "build/preview.wav"))).equals(first)).toBe(true);
-    expect(await fs.readdir(path.join(dir, "build"))).toEqual(["preview.wav"]);
+    expect((await fs.readFile(path.join(dir, "build/track.wav"))).equals(first)).toBe(true);
+    expect(await fs.readdir(path.join(dir, "build"))).toEqual(["beats.json", "track.mid", "track.wav"]);
   });
 
   it("writes to a chosen folder and prints JSON", async () => {
@@ -91,9 +91,9 @@ describe("commands", () => {
     );
     expect(JSON.parse(result.out)).toMatchObject({
       ok: true,
-      files: [expect.stringContaining("preview.wav")],
+      files: ["track.wav", "track.mid", "beats.json"].map((name) => expect.stringContaining(name)),
     });
-    expect(await fs.readdir(path.join(dir, "out"))).toEqual(["preview.wav"]);
+    expect(await fs.readdir(path.join(dir, "out"))).toEqual(["beats.json", "track.mid", "track.wav"]);
   });
 
   it("keeps the last export when a score has a mistake", async () => {
@@ -107,7 +107,7 @@ describe("commands", () => {
       ok: false,
       errors: [{ code: "SCORE_INVALID", path: "duration" }],
     });
-    expect((await fs.stat(path.join(dir, "build/preview.wav"))).size).toBeGreaterThan(44);
+    expect((await fs.stat(path.join(dir, "build/track.wav"))).size).toBeGreaterThan(44);
   });
 
   it("explains a folder it cannot write to", async () => {
@@ -136,7 +136,7 @@ describe("commands", () => {
 
   it("makes a finished 15-second track that ends cleanly", async () => {
     const { score } = await loadScore("examples/track.score.yml");
-    const { left, right, notes, warnings } = await renderScore(score);
+    const { left, right, timing, warnings } = await renderScore(score);
     expect(warnings).toEqual([]);
     expect([left.length, right.length]).toEqual([15 * 48000, 15 * 48000]);
     const loudest = (from: number, to: number) =>
@@ -144,7 +144,7 @@ describe("commands", () => {
     expect(loudest(14.99, 15)).toBeLessThan(0.001);
     expect(loudest(12.9, 13.5)).toBeGreaterThan(0.3);
     // The bass and the kick share their hits, also while the tempo changes.
-    const times = (id: string) => notes.filter((note) => note.part === id).map((note) => note.time);
+    const times = (id: string) => timing.notes.filter((note) => note.part === id).map((note) => note.time);
     const kicks = times("kick");
     expect(times("bass").filter((time) => kicks.includes(time)).length).toBeGreaterThanOrEqual(8);
   });

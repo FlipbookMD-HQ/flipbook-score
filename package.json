@@ -18,11 +18,13 @@
       "types": "./dist/cli.d.ts",
       "default": "./dist/cli.js"
     },
+    "./beats.schema.json": "./schema/beats.schema.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist/",
     "wasm/",
+    "schema/beats.schema.json",
     "README.md"
   ],
   "engines": {
@@ -38,12 +40,14 @@
     "lint:engine": "node scripts/cargo.mjs fmt --all --check && node scripts/cargo.mjs clippy --all-targets --quiet -- -D warnings",
     "format": "prettier --write . && node scripts/cargo.mjs fmt --all",
     "typecheck": "tsc --noEmit",
+    "example": "npm run build && node scripts/make-example.mjs",
     "speed": "npm run engine && node scripts/compare-speed.mjs",
     "prepack": "npm run build"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.8",
+    "ajv": "^8.21.0",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
     "prettier": "^3.10.3",
