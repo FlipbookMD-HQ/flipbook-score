@@ -8,7 +8,10 @@ The engine is written in Rust and runs as WebAssembly. It has no access to files
 
 ## Try it
 
+Score runs through the `flipbook` command and needs Node.js 22 or newer:
+
 ```sh
+npm install -g flipbook-md @flipbook-md/score
 flipbook score check examples/first.score.yml
 flipbook score export examples/track.score.yml     # writes to examples/build/
 ```
