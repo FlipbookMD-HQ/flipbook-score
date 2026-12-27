@@ -150,6 +150,40 @@ describe("score files", () => {
     expect(found[0]).toMatchObject({ path: `parts[0].${field}`, hint: expect.stringContaining(hint) });
   });
 
+  it("reads a part's seed, blocks and mute", async () => {
+    const lines =
+      "seed: 0\n    seedName: old name\n    mute: true\n    blocks: [{ from: 1, to: 4 }, { from: 4, to: 9.5 }]";
+    const { score } = await load(`${yaml()}    ${lines}\n`);
+    expect(score.parts[0]).toMatchObject({
+      ...{ seed: 0, seedName: "old name", mute: true, from: 1, to: 9.5 },
+      blocks: [
+        { from: 1, to: 4 },
+        { from: 4, to: 9.5 },
+      ],
+    });
+    const plain = (await load(`${yaml()}    mute: false\n`)).score.parts[0]!;
+    for (const field of ["seed", "seedName", "mute", "blocks"]) expect(plain).not.toHaveProperty(field);
+  });
+
+  it.each([
+    ["seed", "seed: 1.5", "whole number"],
+    ["seedName", 'seedName: ""', "1 to 64 characters"],
+    ["mute", "mute: yes please", "true or false"],
+    ["blocks", "blocks: []", "from: 0, to: 16"],
+    ["blocks", "blocks: 4", "dash"],
+    ["blocks", `blocks: [${"{ from: 0, to: 1 }, ".repeat(65)}]`, "at most 64"],
+    ["blocks[0].to", "blocks: [{ from: 4 }]", "more than 4"],
+    ["blocks[0].to", "blocks: [{ from: 4, to: 2 }]", "more than 4"],
+    ["blocks[1].from", "blocks: [{ from: 0, to: 4 }, { from: 3, to: 8 }]", "ends at beat 4"],
+    ["blocks[1].from", "blocks: [{ from: 8, to: 9 }, { from: 0, to: 4 }]", "ends at beat 9"],
+    ["from", "from: 0\n    blocks: [{ from: 0, to: 4 }]", "remove the blocks"],
+    ["to", "to: 4\n    blocks: [{ from: 0, to: 4 }]", "remove the blocks"],
+  ])("explains a wrong %s in %j", async (field, lines, hint) => {
+    const found = await issues(`${yaml()}    ${lines}\n`);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ path: `parts[0].${field}`, hint: expect.stringContaining(hint) });
+  });
+
   it("enforces ids and the number of parts", async () => {
     const part = (id: string) =>
       `  - { id: ${id}, rhythm: { rule: steps, pattern: x }, melody: { rule: markov } }\n`;

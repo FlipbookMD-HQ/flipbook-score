@@ -425,3 +425,128 @@ fn one_note_lasts_until_its_release_ends() {
         assert!(refused.is_err());
     }
 }
+
+const HISS: &str = r#"{"rule":"steps","pattern":"x.xX","step":0.5,"gate":0.5,"chance":0.8}"#;
+
+/// A part of noise with random hits, and more fields.
+fn hiss(id: &str, more: &str) -> String {
+    part(id, HISS, RULES[0])
+        .replace("wave", "hiss")
+        .replace(r#""pan":0"#, &format!(r#""pan":0{more}"#))
+}
+/// Everything in a part's notes except its name.
+fn music(json: &str) -> Vec<(f64, f64, i32, f64)> {
+    let found = notes(json).into_iter();
+    found
+        .map(|n| (n.time, n.duration, n.pitch, n.velocity))
+        .collect()
+}
+
+#[test]
+fn a_part_seed_changes_only_its_part() {
+    let make = |more: &str| {
+        let parts = format!("{},{}", hiss("a", more), hiss("b", ""));
+        score(1, "minor", 8.0, &parts)
+    };
+    let (plain, own) = (make(""), make(r#","seed":9"#));
+    let play = |json: &str, id| render_part(json.as_bytes(), id).unwrap();
+    assert_eq!(play(&plain, "b"), play(&own, "b"));
+    assert_ne!(play(&plain, "a"), play(&own, "a"));
+    // It takes the place of the score's seed, so the same number changes nothing.
+    assert_eq!(play(&plain, "a"), play(&make(r#","seed":1"#), "a"));
+}
+
+#[test]
+fn a_renamed_part_and_a_copy_keep_their_notes_and_noise() {
+    let one = |id, more| score(1, "minor", 8.0, &hiss(id, more));
+    let (old, new) = (one("a", ""), one("b", r#","seedName":"a""#));
+    assert_ne!(music(&old), music(&one("b", "")));
+    assert_eq!(music(&old), music(&new));
+    let a = render_part(old.as_bytes(), "a").unwrap();
+    assert_eq!(a, render_part(new.as_bytes(), "b").unwrap());
+}
+
+#[test]
+fn equal_blocks_play_the_same_phrase() {
+    let blocks = r#","blocks":[{"from":0,"to":4},{"from":8,"to":12}]"#;
+    let json = score(1, "minor", 8.0, &hiss("a", blocks));
+    let found = music(&json);
+    let (first, second) = found.split_at(found.len() / 2);
+    assert!(first.len() > 3);
+    for (a, b) in first.iter().zip(second) {
+        assert_eq!((a.0 + 4.0, a.1, a.2, a.3), *b);
+    }
+    // The noise is the same too: 4 seconds later, after the first block has rung out.
+    let sound = render_part(json.as_bytes(), "a").unwrap();
+    let length = 3 * SAMPLE_RATE;
+    assert_eq!(sound[..length], sound[4 * SAMPLE_RATE..][..length]);
+}
+
+#[test]
+fn one_block_sounds_like_from_and_to() {
+    let block = hiss("a", r#","blocks":[{"from":2,"to":7}]"#);
+    let section = hiss("a", "").replace(r#""from":0"#, r#""from":2,"to":7"#);
+    let play = |part: &str| render(score(1, "minor", 4.0, part).as_bytes()).unwrap();
+    let (a, b) = (play(&block), play(&section));
+    assert_eq!((a.notes, a.midi), (b.notes, b.midi));
+    assert_eq!(a.audio.left, b.audio.left);
+}
+
+#[test]
+fn a_longer_block_keeps_its_notes_and_a_late_one_is_silent() {
+    let make = |to: u32| {
+        let blocks = format!(r#","blocks":[{{"from":4,"to":{to}}},{{"from":90,"to":99}}]"#);
+        music(&score(1, "minor", 8.0, &hiss("a", &blocks)))
+    };
+    let (short, long) = (make(8), make(12));
+    assert!(short.len() < long.len());
+    let starts = |notes: &[(f64, f64, i32, f64)]| -> Vec<_> {
+        notes.iter().map(|n| (n.0, n.2, n.3)).collect()
+    };
+    assert_eq!(starts(&short), starts(&long[..short.len()]));
+}
+
+#[test]
+fn refuses_blocks_that_overlap_or_go_back() {
+    for blocks in [
+        r#"{"from":0,"to":4},{"from":3,"to":8}"#,
+        r#"{"from":8,"to":9},{"from":0,"to":4}"#,
+        r#"{"from":4,"to":4}"#,
+        r#"{"from":-1,"to":4}"#,
+        r#"{"from":0,"to":2000}"#,
+    ] {
+        let json = score(
+            1,
+            "minor",
+            4.0,
+            &hiss("a", &format!(r#","blocks":[{blocks}]"#)),
+        );
+        let error = compose(json.as_bytes()).expect_err(blocks);
+        assert!(error.message.contains("blocks"), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_muted_part_is_missing_from_the_track_but_can_be_planned() {
+    let make = |more: &str| {
+        let parts = format!("{},{}", part("a", EVEN, RULES[0]), hiss("b", more));
+        score(1, "minor", 4.0, &parts)
+    };
+    let json = make(r#","mute":true"#);
+    let track = render(json.as_bytes()).unwrap();
+    let alone = render(score(1, "minor", 4.0, &part("a", EVEN, RULES[0])).as_bytes()).unwrap();
+    assert_eq!(track.audio.left, alone.audio.left);
+    assert_eq!(track.audio.energy.mix, alone.audio.energy.mix);
+    assert!(track.audio.energy.parts["b"].iter().all(|v| *v == 0.0));
+    assert!(track.audio.trimmed.is_empty());
+    assert_eq!(track.notes, alone.notes);
+    assert!(plan(json.as_bytes())
+        .unwrap()
+        .notes
+        .iter()
+        .any(|n| n.part == "b"));
+    assert_eq!(
+        render_part(json.as_bytes(), "b").unwrap(),
+        render_part(make("").as_bytes(), "b").unwrap()
+    );
+}

@@ -134,6 +134,16 @@ export class FieldReader {
     return undefined;
   }
 
+  boolean(from: Fields, key: string, path: FieldPath): boolean | undefined {
+    const hint = "Use true or false.";
+    const value = from[key];
+    if (!this.present(from, key, path, false, hint) || typeof value === "boolean") {
+      return value as boolean | undefined;
+    }
+    this.add([...path, key], `${quote(value)} is not valid for ${quote(key)}.`, hint);
+    return undefined;
+  }
+
   choice<T extends string>(
     from: Fields,
     key: string,

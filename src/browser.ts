@@ -6,6 +6,7 @@ import { readScore, type Score } from "./parse.js";
 export type { Note } from "./call.js";
 export type { Issue, IssueCode } from "./issues.js";
 export {
+  type Block,
   type Envelope,
   FILTERS,
   type Melody,
