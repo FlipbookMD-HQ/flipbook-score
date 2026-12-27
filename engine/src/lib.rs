@@ -50,13 +50,77 @@ pub fn render(json: &[u8]) -> Result<Track, ScoreError> {
     let (score, notes) = compose(json)?;
     let tempo = Tempo::new(&score.tempo);
     let audio = render::render(&score, &tempo, &notes)?;
-    let beats = tempo.beat(score.duration);
-    let whole = (0..).map(f64::from).take_while(|beat| *beat < beats - 1e-9);
+    let (beats, beat_times) = beats(&score, &tempo);
     Ok(Track {
-        beat_times: whole.map(|beat| tempo.time(beat)).collect(),
+        beat_times,
         midi: midi::write(&score, &tempo, &notes),
         notes,
         audio,
         beats,
     })
+}
+
+/// The beat where the track ends, and the seconds of every whole beat before it.
+fn beats(score: &Score, tempo: &Tempo) -> (f64, Vec<f64>) {
+    let end = tempo.beat(score.duration);
+    let whole = (0..).map(f64::from).take_while(|beat| *beat < end - 1e-9);
+    (end, whole.map(|beat| tempo.time(beat)).collect())
+}
+
+/// A score's notes and timing, without its sound.
+pub struct Plan {
+    pub notes: Vec<Note>,
+    pub beats: f64,
+    pub beat_times: Vec<f64>,
+}
+
+/// Makes the notes and finds what would stop the score from playing.
+pub fn plan(json: &[u8]) -> Result<Plan, ScoreError> {
+    let (score, notes) = compose(json)?;
+    let tempo = Tempo::new(&score.tempo);
+    render::check(&score, &tempo, &notes)?;
+    let (beats, beat_times) = beats(&score, &tempo);
+    Ok(Plan {
+        notes,
+        beats,
+        beat_times,
+    })
+}
+
+/// Plays one part alone, in mono, before its volume and position.
+pub fn render_part(json: &[u8], id: &str) -> Result<Vec<f32>, ScoreError> {
+    let (score, notes) = compose(json)?;
+    render::render_part(&score, &Tempo::new(&score.tempo), &notes, id)
+}
+
+/// One note, to try a sound.
+#[derive(serde::Deserialize)]
+pub struct Trial {
+    pub sound: String,
+    pub pitch: i32,
+    pub velocity: f64,
+    /// Seconds until the key is released.
+    pub duration: f64,
+}
+
+pub fn render_note(json: &[u8], trial: &Trial) -> Result<Vec<f32>, ScoreError> {
+    let (score, _) = compose(json)?;
+    let within = (0..=127).contains(&trial.pitch)
+        && (0.0..=1.0).contains(&trial.velocity)
+        && trial.duration > 0.0
+        && trial.duration <= 10.0;
+    if !within {
+        return Err(ScoreError::score(
+            "The note cannot be played.",
+            "Use a pitch from 0 to 127, a velocity from 0 to 1 and up to 10 seconds.",
+        ));
+    }
+    let note = Note {
+        part: String::new(),
+        time: 0.0,
+        duration: trial.duration,
+        pitch: trial.pitch,
+        velocity: trial.velocity,
+    };
+    render::render_note(&score, &Tempo::new(&score.tempo), &trial.sound, &note)
 }

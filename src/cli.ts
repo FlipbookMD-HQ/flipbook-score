@@ -1,5 +1,6 @@
 import path from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
+import { createSong } from "./create.js";
 import { renderScore } from "./engine.js";
 import { formatIssue, type Issue, ScoreError } from "./issues.js";
 import { loadScore } from "./score.js";
@@ -8,8 +9,11 @@ import { writeTrack } from "./write.js";
 const HELP = `Flipbook Score
 
 Usage:
+  flipbook score new <folder> [--title <text>] [--json]
   flipbook score check [path] [--json]
   flipbook score export [path] [--output <dir>] [--json]
+
+new creates a song that already plays, in a new or empty folder.
 
 path is a .score.yml file, or a project folder whose project.yml names one. It defaults to the
 current folder. export writes track.wav, track.mid and beats.json to the project's build folder.`;
@@ -29,14 +33,26 @@ interface Result {
 const usage = (message: string) =>
   new ScoreError([{ code: "USAGE_INVALID", message, hint: "Run: flipbook score --help" }]);
 
-function parse(args: string[], options: ParseArgsConfig["options"]) {
+function parse(args: string[], options: ParseArgsConfig["options"], fallback = ".") {
   try {
     const { values, positionals } = parseArgs({ args, options, allowPositionals: true });
     if (positionals.length > 1) throw new Error("Give one path at a time.");
-    return { values: values as Record<string, unknown>, input: positionals[0] ?? "." };
+    return { values: values as Record<string, unknown>, input: positionals[0] ?? fallback };
   } catch (error) {
     throw usage((error as Error).message.split(/\.\s/)[0]!.replace(/\.?$/, "."));
   }
+}
+
+async function create(args: string[]): Promise<Result> {
+  const { input, values } = parse(args, { json: { type: "boolean" }, title: { type: "string" } }, "");
+  if (!input) throw usage("Give a folder for the new song.");
+  const { files } = await createSong(input, { title: values.title as string | undefined });
+  const shown = files.map((file) => path.join(input, file));
+  return {
+    files: shown,
+    warnings: [],
+    text: `song created in ${input}\n${shown.map((file) => `    ${file}`).join("\n")}`,
+  };
 }
 
 async function check(args: string[]): Promise<Result> {
@@ -83,6 +99,8 @@ const CANCELLED: Issue = {
   hint: "Your earlier files were not changed.",
 };
 
+const COMMANDS = new Map(Object.entries({ new: create, check, export: exportScore }));
+
 /** Runs `flipbook score <args>` and returns the exit code. The flipbook CLI calls this. */
 export async function main(
   args: string[],
@@ -100,7 +118,7 @@ export async function main(
     for (const error of errors) output.err(`  Error ${formatIssue(error)}`);
   };
   try {
-    const run = command === "check" ? check : command === "export" ? exportScore : null;
+    const run = COMMANDS.get(command);
     if (!run) throw usage(`Unknown command: ${JSON.stringify(command)}.`);
     const { files, warnings, text } = await run(rest);
     print(true, files, warnings, []);

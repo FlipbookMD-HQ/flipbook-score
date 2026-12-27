@@ -1,0 +1,51 @@
+# A short song made from rules. Change something, then hear it with: flipbook score export
+version: 1
+seed: 7
+duration: 8
+beatsPerBar: 4
+scale: { root: A2, mode: minor_pentatonic }
+tempo: [{ beat: 0, bpm: 120 }]
+
+sounds:
+  kick:
+    {
+      kind: additive,
+      partials: [2.5],
+      pitch: "30 * exp(-35 * t)",
+      envelope: { attack: 0.001, decay: 0.35, sustain: 0 },
+    }
+  bass:
+    {
+      kind: fm,
+      ratio: 1,
+      index: "2 * exp(-6 * t)",
+      envelope: { attack: 0.005, decay: 0.4, sustain: 0.5, release: 0.08 },
+    }
+  bell:
+    {
+      kind: fm,
+      ratio: 3.5,
+      index: "2 * exp(-5 * t)",
+      envelope: { attack: 0.002, decay: 0.8, sustain: 0, release: 0.3 },
+    }
+
+# Every part plays one sound. Its rhythm says when, and its melody says which notes.
+parts:
+  - id: kick
+    sound: kick
+    gain: 0.8
+    rhythm: { rule: steps, pattern: "X...x...x...x..." }
+    melody: { rule: notes, notes: [A1] }
+  - id: bass
+    sound: bass
+    gain: 0.8
+    to: 15
+    rhythm: { rule: steps, pattern: "..x...x...x...x." }
+    melody: { rule: notes, notes: [A1, A1, A1, A1, G1, G1, G1, G1, C2, C2, C2, C2, D2, D2, D2, D2] }
+  # Five notes spread over each bar. Another seed gives another melody.
+  - id: lead
+    sound: bell
+    gain: 0.6
+    to: 15
+    rhythm: { rule: euclidean, pulses: 5, steps: 16 }
+    melody: { rule: markov, order: 2, octaves: 2, octave: 2 }

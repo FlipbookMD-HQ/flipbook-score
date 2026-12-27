@@ -12,8 +12,8 @@ Score runs through the `flipbook` command and needs Node.js 22 or newer:
 
 ```sh
 npm install -g flipbook-md @flipbook-md/score
-flipbook score check examples/first.score.yml
-flipbook score export examples/track.score.yml     # writes to examples/build/
+flipbook score new my-song                         # a short song that already plays
+flipbook score export my-song                      # writes to my-song/build/
 ```
 
 A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhythm rule with a melody rule:
@@ -55,6 +55,18 @@ Notes that still sound when the track ends are faded out, with a warning that na
 | `beats.json` | Beats, notes and energy in seconds, for Flipbook Motion. Its [schema](schema/beats.schema.json) is in the package |
 
 MIDI has no gradual tempo changes, so they become many small steps.
+
+### In a browser
+
+`@flipbook-md/score/browser` reads and plays scores without Node or files. It blocks while it works, so use it in a worker:
+
+```ts
+import { createEngine } from "@flipbook-md/score/browser";
+
+const engine = await createEngine(wasm); // the content of @flipbook-md/score/engine.wasm
+const { score, issues } = engine.parse(text);
+if (score) engine.renderPart(score, "lead"); // mono samples, before volume and position
+```
 
 ## Develop
 

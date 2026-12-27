@@ -1,4 +1,6 @@
-use flipbook_score_engine::{compose, render, Note, SAMPLE_RATE};
+use flipbook_score_engine::{
+    compose, plan, render, render_note, render_part, Note, Trial, SAMPLE_RATE,
+};
 
 const EVEN: &str =
     r#"{"rule":"euclidean","pulses":5,"steps":16,"rotate":0,"step":0.25,"gate":0.9,"chance":1}"#;
@@ -346,4 +348,80 @@ fn whole_beats_are_listed() {
         render(json.as_bytes()).unwrap().beat_times,
         [0.0, 0.5, 1.0, 1.5]
     );
+}
+
+#[test]
+fn parts_played_alone_add_up_to_the_track() {
+    let hiss = part("b", EVEN, RULES[1])
+        .replace("wave", "hiss")
+        .replace(r#""gain":1,"pan":0"#, r#""gain":0.5,"pan":-1"#);
+    let json = score(
+        7,
+        "minor",
+        3.0,
+        &format!("{},{hiss}", part("a", EVEN, RULES[0])),
+    );
+    let track = render(json.as_bytes()).unwrap();
+    let a = render_part(json.as_bytes(), "a").unwrap();
+    let b = render_part(json.as_bytes(), "b").unwrap();
+    assert_eq!(a.len(), track.audio.left.len());
+    for i in 0..a.len() {
+        let gain = track.audio.gain as f32;
+        let left = (a[i] + b[i] * 0.5 * 2.0f32.sqrt()) * gain;
+        assert!((left - track.audio.left[i]).abs() < 1e-6);
+        assert!((a[i] * gain - track.audio.right[i]).abs() < 1e-6);
+    }
+    assert!(render_part(json.as_bytes(), "c").is_err());
+}
+
+#[test]
+fn a_plan_has_the_notes_of_the_track_and_finds_heavy_scores() {
+    let json = score(7, "minor", 5.0, &part("a", EVEN, RULES[0]));
+    let (plan, track) = (
+        plan(json.as_bytes()).unwrap(),
+        render(json.as_bytes()).unwrap(),
+    );
+    assert_eq!(plan.notes, track.notes);
+    assert_eq!(plan.beat_times, track.beat_times);
+    assert_eq!(plan.beats, track.beats);
+}
+
+#[test]
+fn a_plan_refuses_a_score_that_is_too_heavy() {
+    let fast = EVEN
+        .replace(r#""pulses":5"#, r#""pulses":16"#)
+        .replace("0.25", "0.0625");
+    let json = score(7, "minor", 60.0, &part("a", &fast, RULES[0]))
+        .replace(r#"[1,"1/2",0.3]"#, &format!("[1{}]", ",1".repeat(31)))
+        .replace(
+            r#""sustain":0,"release":0.03"#,
+            r#""sustain":1,"release":5"#,
+        );
+    let error = plan(json.as_bytes()).err().unwrap();
+    assert!(error.message.contains("too heavy"), "{}", error.message);
+}
+
+#[test]
+fn one_note_lasts_until_its_release_ends() {
+    let json = score(7, "minor", 1.0, &part("a", EVEN, RULES[0]));
+    let play = |sound: &str, pitch, duration| {
+        let trial = Trial {
+            sound: sound.into(),
+            pitch,
+            velocity: 0.8,
+            duration,
+        };
+        render_note(json.as_bytes(), &trial)
+    };
+    // Longer than the score itself: trying a sound does not depend on the song's length.
+    let note = play("hiss", 60, 2.0).unwrap();
+    assert_eq!(note.len(), (2.5 * SAMPLE_RATE as f64) as usize);
+    assert!(note.iter().any(|v| v.abs() > 0.001));
+    for refused in [
+        play("none", 60, 1.0),
+        play("wave", 128, 1.0),
+        play("wave", 60, 11.0),
+    ] {
+        assert!(refused.is_err());
+    }
 }

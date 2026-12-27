@@ -1,6 +1,7 @@
 /** Error and warning codes. The catalog lives in the plan: motion-score/tech-spec/errors-edge-cases.md. */
 export type IssueCode =
   | "PROJECT_INVALID"
+  | "PROJECT_EXISTS"
   | "SCORE_INVALID"
   | "FORMULA_INVALID"
   | "LEVEL_REDUCED"

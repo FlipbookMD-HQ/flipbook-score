@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadScore, ScoreError } from "../src/index.js";
-import { parseNote } from "../src/score.js";
+import { parseNote } from "../src/parse.js";
 import { folder, yaml } from "./helpers.js";
 
 const load = async (text: string) =>
