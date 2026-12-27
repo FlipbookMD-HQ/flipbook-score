@@ -1,6 +1,6 @@
 [package]
 name = "flipbook-score-engine"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 publish = false
 description = "Turns notes and sound recipes into audio. No files, network, clock or system randomness."
