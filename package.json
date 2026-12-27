@@ -1,9 +1,20 @@
 {
   "name": "@flipbook-md/score",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Music from mathematical rules for Flipbook.",
-  "license": "UNLICENSED",
+  "keywords": [
+    "flipbook",
+    "music",
+    "generative-music",
+    "midi",
+    "wasm",
+    "cli"
+  ],
+  "homepage": "https://github.com/FlipbookMD-HQ/flipbook-score",
+  "bugs": {
+    "url": "https://github.com/FlipbookMD-HQ/flipbook-score/issues"
+  },
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/FlipbookMD-HQ/flipbook-score.git"
@@ -25,6 +36,7 @@
     "dist/",
     "wasm/",
     "schema/beats.schema.json",
+    "THIRD-PARTY.md",
     "README.md"
   ],
   "engines": {
@@ -58,5 +70,8 @@
   },
   "dependencies": {
     "yaml": "^2.9.1"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

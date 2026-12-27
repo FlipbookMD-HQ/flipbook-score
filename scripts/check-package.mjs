@@ -1,7 +1,7 @@
 // Installs the packed package in an empty folder and uses it, as a new user would.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,6 +28,11 @@ const files = readdirSync("build").sort().join();
 if (files !== "beats.json,track.mid,track.wav") throw new Error("Wrong files: " + files);
 `,
   );
+  const installed = path.join(dir, "node_modules/@flipbook-md/score");
+  for (const file of ["LICENSE", "THIRD-PARTY.md"]) readFileSync(path.join(installed, file));
+  if (readFileSync(path.join(installed, "wasm/engine.wasm")).includes(homedir())) {
+    throw new Error("The engine contains the path of your home folder");
+  }
   copyFileSync(path.join(root, "examples/first.score.yml"), path.join(dir, "first.score.yml"));
   console.log(run(process.execPath, ["use.mjs"], dir));
 } finally {

@@ -70,3 +70,7 @@ npm run speed                               # compares WebAssembly and native Ru
 ```
 
 The plan is in the `flipbook-plan` repo, starting at `stories/US-51`.
+
+## License
+
+[MIT](LICENSE). Work by others that is included here: [THIRD-PARTY.md](THIRD-PARTY.md).
