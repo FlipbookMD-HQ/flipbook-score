@@ -29,12 +29,18 @@
       "types": "./dist/cli.d.ts",
       "default": "./dist/cli.js"
     },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./engine.wasm": "./wasm/engine.wasm",
     "./beats.schema.json": "./schema/beats.schema.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist/",
     "wasm/",
+    "starter/",
     "schema/beats.schema.json",
     "THIRD-PARTY.md",
     "README.md"
@@ -44,7 +50,7 @@
   },
   "scripts": {
     "engine": "node scripts/build-engine.mjs",
-    "build": "npm run engine && tsup",
+    "build": "npm run engine && node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsup",
     "test": "vitest run",
     "test:engine": "node scripts/cargo.mjs test --quiet",
     "test:package": "node scripts/check-package.mjs",
