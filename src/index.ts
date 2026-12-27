@@ -6,5 +6,5 @@ export { createSong } from "./create.js";
 export { renderScore, type TimingMap, type Track } from "./engine.js";
 export { formatIssue, type Issue, type IssueCode, ScoreError } from "./issues.js";
 export { type Melody, type Mode, MODES, type Part, type Rhythm, type Score, type Sound } from "./parse.js";
-export { type LoadedScore, loadScore } from "./score.js";
+export { findScore, type LoadedScore, loadScore } from "./score.js";
 export { encodeWav, writeTrack } from "./write.js";

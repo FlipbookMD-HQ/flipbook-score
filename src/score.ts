@@ -19,8 +19,11 @@ export interface LoadedScore {
 export const PROJECT_FILE = "project.yml";
 const isFile = async (file: string) => (await fs.stat(file).catch(() => null))?.isFile() ?? false;
 
-/** Accepts a `.score.yml` file, or a project folder whose `project.yml` names one. */
-async function locate(input: string): Promise<{ root: string; absolute: string }> {
+/**
+ * Finds the score to use: a `.score.yml` file, or the one named by a project folder's
+ * `project.yml`. Both paths are absolute and without links; `root` is the project folder.
+ */
+export async function findScore(input: string): Promise<{ root: string; absolute: string }> {
   const invalid = (message: string, hint: string, at: { file?: string; path?: string } = {}) =>
     new ScoreError([{ code: "PROJECT_INVALID", message, hint, ...at }]);
   let absolute: string;
@@ -60,7 +63,7 @@ async function locate(input: string): Promise<{ root: string; absolute: string }
 
 /** Reads and checks a score. Throws `ScoreError` with every mistake in the file. */
 export async function loadScore(input: string): Promise<LoadedScore> {
-  const { root, absolute } = await locate(input);
+  const { root, absolute } = await findScore(input);
   const file = relativeTo(root, absolute);
   const tooLarge = { message: "The file is too large.", hint: "Keep project files under 1 MB.", file };
   const text = await readText(absolute, () => new ScoreError([{ code: "SCORE_INVALID", ...tooLarge }]));
