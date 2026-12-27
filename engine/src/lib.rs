@@ -47,9 +47,12 @@ pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
 
 /// Reads a score from JSON and makes its notes and sound.
 pub fn render(json: &[u8]) -> Result<Track, ScoreError> {
-    let (score, notes) = compose(json)?;
+    let (score, mut notes) = compose(json)?;
     let tempo = Tempo::new(&score.tempo);
     let audio = render::render(&score, &tempo, &notes)?;
+    // A muted part is missing from the track. It was still played, to find its mistakes.
+    let muted = |note: &Note| score.parts.iter().any(|p| p.mute && p.id == note.part);
+    notes.retain(|note| !muted(note));
     let (beats, beat_times) = beats(&score, &tempo);
     Ok(Track {
         beat_times,
@@ -121,6 +124,7 @@ pub fn render_note(json: &[u8], trial: &Trial) -> Result<Vec<f32>, ScoreError> {
         duration: trial.duration,
         pitch: trial.pitch,
         velocity: trial.velocity,
+        index: 0,
     };
     render::render_note(&score, &Tempo::new(&score.tempo), &trial.sound, &note)
 }

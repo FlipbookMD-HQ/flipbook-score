@@ -70,6 +70,12 @@ export interface TempoPoint {
   curve: "step" | "linear";
 }
 
+/** One stretch of beats where a part plays. */
+export interface Block {
+  from: number;
+  to: number;
+}
+
 export interface Part {
   id: string;
   /** A name in `sounds`. */
@@ -83,6 +89,17 @@ export interface Part {
   gain: number;
   /** From -1, left, to 1, right. */
   pan: number;
+  /** Replaces the score's seed for this part. */
+  seed?: number;
+  /** Replaces the id when choosing random notes, so a renamed part or a copy keeps its music. */
+  seedName?: string;
+  /** The part is missing from the track. */
+  mute?: boolean;
+  /**
+   * The part plays only in these, and starts its rules again in each one. `from` and `to` are then
+   * the start of the first one and the end of the last one.
+   */
+  blocks?: Block[];
 }
 
 /** A checked score with every default filled in. Pitches are MIDI note numbers. */
@@ -110,6 +127,11 @@ export function parseNote(value: unknown): number | null {
   return pitch >= 0 && pitch <= 127 ? pitch : null;
 }
 
+const SEED = { min: 0, max: 4_294_967_295, integer: true };
+const PART_FIELDS = [
+  ...["id", "sound", "rhythm", "melody", "from", "to", "blocks", "gain", "pan", "mute"],
+  ...["seed", "seedName"],
+];
 const NOTE_HINT = "Use a note and octave, such as A2, C#4 or Bb3.";
 const RHYTHMS = { euclidean: ["pulses", "steps", "rotate"], steps: ["pattern"] } as const;
 const MELODIES = {
@@ -383,7 +405,7 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
   const ids = new Set<string>();
   for (const [i, value] of values.entries()) {
     const at = ["parts", i];
-    const item = reader.object(value, at, ["id", "sound", "rhythm", "melody", "from", "to", "gain", "pan"]);
+    const item = reader.object(value, at, PART_FIELDS);
     if (!item) continue;
     const id = reader.string(item, "id", at, 40, true);
     if (id && !NAME.test(id)) {
@@ -392,20 +414,61 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
       reader.add([...at, "id"], `The id ${quote(id)} is used twice.`, "Give each part its own id.");
     }
     if (id) ids.add(id);
-    const from = reader.number(item, "from", at, BEAT) ?? 0;
-    const to = reader.number(item, "to", at, { above: from, max: BEAT.max });
+    const blocks = item.blocks == null ? [] : readBlocks(item, at, reader);
+    const from = blocks[0]?.from ?? reader.number(item, "from", at, BEAT) ?? 0;
+    const to = blocks.at(-1)?.to ?? reader.number(item, "to", at, { above: from, max: BEAT.max });
+    const seed = reader.number(item, "seed", at, SEED);
+    const seedName = reader.string(item, "seedName", at, 64);
+    const mute = reader.boolean(item, "mute", at);
     const gain = reader.number(item, "gain", at, { min: 0, max: 4 }) ?? 1;
     const pan = reader.number(item, "pan", at, { min: -1, max: 1 }) ?? 0;
     const sound = reader.choice(item, "sound", at, sounds) ?? BASIC;
     const rhythm = readRhythm(item.rhythm, [...at, "rhythm"], reader);
     const melody = readMelody(item.melody, [...at, "melody"], reader);
-    if (id && rhythm && melody)
-      parts.push({ id, sound, rhythm, melody, from, gain, pan, ...(to === undefined ? {} : { to }) });
+    if (!id || !rhythm || !melody) continue;
+    parts.push({
+      ...{ id, sound, rhythm, melody, from, gain, pan },
+      ...(to === undefined ? {} : { to }),
+      ...(seed === undefined ? {} : { seed }),
+      ...(seedName === undefined ? {} : { seedName }),
+      ...(mute ? { mute } : {}),
+      ...(blocks.length ? { blocks } : {}),
+    });
   }
   return parts;
 }
 
 const BEAT = { min: 0, max: 1000 };
+
+function readBlocks(from: Fields, at: FieldPath, reader: FieldReader): Block[] {
+  const values = reader.array(from, "blocks", at);
+  const here = [...at, "blocks"];
+  if (Array.isArray(from.blocks) && !values.length) {
+    reader.add(here, "The list of blocks is empty.", "Add blocks, such as [{ from: 0, to: 16 }].");
+  } else if (values.length > 64) {
+    reader.add(here, "The part has too many blocks.", "Use at most 64 blocks.");
+    return [];
+  }
+  for (const key of ["from", "to"].filter((key) => from[key] != null)) {
+    const hint = "Remove it, or remove the blocks.";
+    reader.add([...at, key], `${quote(key)} cannot be used together with "blocks".`, hint);
+  }
+  const blocks: Block[] = [];
+  for (const [i, value] of values.entries()) {
+    const place = [...here, i];
+    const item = reader.object(value, place, ["from", "to"]);
+    const start = item && reader.number(item, "from", place, BEAT, true);
+    if (!item || start == null) continue;
+    const end = reader.number(item, "to", place, { above: start, max: BEAT.max }, true);
+    const last = blocks.at(-1);
+    if (last && start < last.to) {
+      const message = "Blocks must be in order and cannot overlap.";
+      reader.add([...place, "from"], message, `The block before this one ends at beat ${last.to}.`);
+    }
+    if (end !== undefined) blocks.push({ from: start, to: end });
+  }
+  return blocks;
+}
 
 function readTempo(from: Fields, reader: FieldReader): TempoPoint[] {
   const values = reader.array(from, "tempo", []);
@@ -449,7 +512,7 @@ export function readScore(text: string, file: string, checkFormulas: FormulaChec
   );
   if (!from || !reader.version(from)) throw new ScoreError(reader.issues);
 
-  const seed = reader.number(from, "seed", [], { min: 0, max: 4_294_967_295, integer: true }, true) ?? 0;
+  const seed = reader.number(from, "seed", [], SEED, true) ?? 0;
   const duration = reader.number(from, "duration", [], { above: 0, max: 60 }, true) ?? 0;
   const beatsPerBar = reader.number(from, "beatsPerBar", [], { min: 1, max: 16, integer: true }) ?? 4;
   const scale = reader.object(from.scale, ["scale"], ["root", "mode"]);

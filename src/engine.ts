@@ -65,9 +65,14 @@ export async function renderScore(score: Score, { signal }: { signal?: AbortSign
     const hint = "It is not distorted. For more control, lower the gain of some parts.";
     warnings.push({ code: "LEVEL_REDUCED", message, hint });
   }
+  const muted = score.parts.filter((part) => part.mute).map((part) => JSON.stringify(part.id));
+  if (muted.length) {
+    const message = `Muted, so missing from the track: ${muted.join(", ")}.`;
+    warnings.push({ code: "PART_MUTED", message, hint: 'To hear them, remove "mute" from these parts.' });
+  }
   const end = beats.toFixed(1).replace(/\.0$/, "");
-  for (const { id, from, to = 0 } of score.parts) {
-    if (Math.max(from, to) <= beats + 1e-6) continue;
+  for (const { id, from, to = 0, mute } of score.parts) {
+    if (mute || Math.max(from, to) <= beats + 1e-6) continue;
     const message = `The part ${JSON.stringify(id)} runs past the end of the track, at beat ${end}.`;
     warnings.push({
       code: "NOTES_TRIMMED",

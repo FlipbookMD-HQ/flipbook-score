@@ -158,6 +158,28 @@ sounds: { click: { kind: noise, filter: high, cutoff: 3000, envelope: { attack: 
     expect(Math.max(...worst)).toBeLessThan(0.002);
   });
 
+  it("agrees about blocks in MIDI and timing, and leaves out muted parts", async () => {
+    const part = "{ id: drum, mute: true, rhythm: { rule: steps, pattern: x }, melody: { rule: markov } }";
+    const text = `${yaml({ duration: "8" })}    blocks: [{ from: 0, to: 4 }, { from: 8, to: 12 }]\n  - ${part}\n`;
+    const dir = await folder({ "a.score.yml": text });
+    const { code, err } = await run("export", path.join(dir, "a.score.yml"), "--output", dir);
+    expect(code).toBe(0);
+    expect(err).toContain('Muted, so missing from the track: "drum"');
+    const timing = await readTiming(dir);
+    expect(validate(timing), JSON.stringify(validate.errors)).toBe(true);
+    const notes = timing.notes.filter((note) => note.part === "lead");
+    expect(timing.notes).toEqual(notes);
+    const half = notes.length / 2;
+    // At 120 beats per minute, 8 beats take 4 seconds.
+    expect(notes.slice(half).map((n) => [n.time, n.pitch])).toEqual(
+      notes.slice(0, half).map((n) => [n.time + 4, n.pitch]),
+    );
+    expect(Math.max(...timing.energy.parts.drum!)).toBe(0);
+    const [, lead, drum] = readMidi(await fs.readFile(path.join(dir, "track.mid"))).tracks;
+    expect(lead!.notes.map((n) => n.pitch)).toEqual(notes.map((n) => n.pitch));
+    expect(drum).toMatchObject({ name: "drum", notes: [] });
+  });
+
   it("writes a silent track", async () => {
     const track = await load(yaml({ rhythm: "{ rule: euclidean, pulses: 0, steps: 4 }" }));
     const dir = await folder();

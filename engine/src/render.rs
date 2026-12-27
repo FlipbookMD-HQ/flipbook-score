@@ -121,12 +121,13 @@ impl<'a> Stage<'a> {
         let instrument = channel.instrument;
         let mut sound = Vec::new();
         let mut cut = false;
-        for (index, note) in channel.notes.iter().enumerate() {
+        for note in &channel.notes {
             let from = self.start(note);
             let wanted = from + instrument.frames(note.duration);
             let end = wanted.min(self.frames);
             // Each note gets its own noise.
-            let mut random = Random::new(self.score.seed, &format!("{}/noise/{index}", note.part));
+            let mut random =
+                (channel.part).random(self.score.seed, &format!("noise/{}", note.index));
             sound.clear();
             sound.resize(end - from, 0.0);
             let voice = voice(note, self.tempo);
@@ -169,7 +170,7 @@ pub fn render_part(
 ) -> Result<Vec<f32>, ScoreError> {
     let instruments = instruments(score)?;
     let stage = Stage::new(score, tempo, notes, &instruments)?;
-    let Some(channel) = stage.channels.iter().find(|channel| channel.id == id) else {
+    let Some(channel) = stage.channels.iter().find(|channel| channel.part.id == id) else {
         let message = format!("The part {id:?} does not exist.");
         return Err(ScoreError::score(message, "Use the id of a part."));
     };
@@ -215,7 +216,7 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
         own.fill(0.0);
         let heard = channel.left + channel.right > 0.0;
         if stage.play(channel, &mut own)? && heard {
-            trimmed.push(channel.id.to_string());
+            trimmed.push(channel.part.id.clone());
         }
         for (i, value) in own.iter().enumerate() {
             left[i] += value * channel.left;
@@ -227,7 +228,7 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
         } else {
             strength(frames, |_| 0.0)
         };
-        energy.insert(channel.id.to_string(), level);
+        energy.insert(channel.part.id.clone(), level);
     }
     let energy = Energy {
         rate: ENERGY_RATE,
@@ -251,7 +252,7 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
 
 /// One part's place in the mix.
 struct Channel<'a> {
-    id: &'a str,
+    part: &'a Part,
     instrument: &'a Instrument,
     notes: Vec<&'a Note>,
     left: f64,
@@ -262,12 +263,13 @@ impl<'a> Channel<'a> {
     /// Equal-power panning: a part keeps its loudness wherever it is, and the middle changes nothing.
     fn new(part: &'a Part, instrument: &'a Instrument, notes: Vec<&'a Note>) -> Self {
         let angle = (part.pan + 1.0) * FRAC_PI_4;
+        let gain = if part.mute { 0.0 } else { part.gain };
         Self {
-            id: &part.id,
+            part,
             instrument,
             notes,
-            left: part.gain * SQRT_2 * libm::cos(angle).max(0.0),
-            right: part.gain * SQRT_2 * libm::sin(angle).max(0.0),
+            left: gain * SQRT_2 * libm::cos(angle).max(0.0),
+            right: gain * SQRT_2 * libm::sin(angle).max(0.0),
         }
     }
 }
