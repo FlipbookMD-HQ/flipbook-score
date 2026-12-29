@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createEngine, type Engine, parseScore, type Score } from "../src/browser.js";
+import { createEngine, type Engine, parseScore, type Score, SECTION_STEP } from "../src/browser.js";
 import { loadScore, renderScore, ScoreError } from "../src/index.js";
 import { folder, yaml } from "./helpers.js";
 
@@ -29,7 +29,7 @@ describe("the browser entry", () => {
   );
 
   it.each([
-    ["a wrong value", yaml({ duration: "61" })],
+    ["a wrong value", yaml({ duration: "301" })],
     ["several mistakes", yaml({ head: "sede: 1", scale: "{ root: H2, mode: minr }" })],
     ["a broken formula", yaml({ head: 'sounds: { x: { kind: fm, ratio: 1, index: "2 *" } }' })],
     ["broken YAML", "version: [1"],
@@ -69,8 +69,11 @@ describe("the browser entry", () => {
       const left = new Float64Array(track.left.length);
       const right = new Float64Array(track.left.length);
       for (const part of score.parts) {
-        const samples = engine.renderPart(score, part.id);
-        expect(samples).toHaveLength(left.length);
+        // As Studio does: in sections that start and end anywhere in a note.
+        const samples = new Float32Array(left.length);
+        for (let from = 0; from < left.length; from += 97 * SECTION_STEP) {
+          samples.set(engine.renderSection(score, part.id, from, from + 97 * SECTION_STEP).samples, from);
+        }
         const angle = ((part.pan + 1) * Math.PI) / 4;
         const [l, r] = [Math.cos(angle), Math.sin(angle)].map((v) => v * Math.SQRT2 * part.gain);
         for (let i = 0; i < samples.length; i++) {
@@ -92,6 +95,17 @@ describe("the browser entry", () => {
     },
   );
 
+  it("measures a section like the track", async () => {
+    const score = read(await fs.readFile(at("examples/track.score.yml"), "utf8"));
+    const { timing } = await renderScore(score);
+    const { id } = score.parts[0]!;
+    const { samples, peak, power } = engine.renderSection(score, id, 0, 20 * 48_000);
+    expect(samples).toHaveLength(score.duration * 48_000);
+    expect(peak).toBeCloseTo(samples.reduce((most, v) => Math.max(most, Math.abs(v)), 0));
+    const most = Math.max(...power);
+    expect(power.map((v) => Math.round((v / most) * 1000) / 1000)).toEqual(timing.energy.parts[id]);
+  });
+
   it("plays one note", () => {
     const note = engine.renderNote(read(yaml()), "basic", { pitch: 60, velocity: 0.8, duration: 0.5 });
     expect(note.length / 48_000).toBeCloseTo(0.53);
@@ -105,14 +119,16 @@ describe("the browser entry", () => {
         "- id: lead\n    sound: x",
       ),
     );
-    expect(() => engine.renderPart(zero, "lead")).toThrow(/FORMULA_INVALID/);
-    expect(() => engine.renderPart(zero, "bass")).toThrow(/does not exist/);
+    expect(() => engine.renderSection(zero, "lead", 0, 48_000)).toThrow(/FORMULA_INVALID/);
+    expect(() => engine.renderSection(zero, "bass", 0, 48_000)).toThrow(/does not exist/);
     const heavy = `{ kind: additive, partials: [${"1, ".repeat(32)}], envelope: { release: 5 } }`;
     const score = yaml({
       head: `sounds: { basic: ${heavy} }`,
       duration: "60",
       rhythm: "{ rule: steps, pattern: x, step: 0.0625 }",
     });
-    expect(() => engine.plan(read(score))).toThrow(/too heavy/);
+    expect(() => engine.plan(read(score))).toThrow(/too heavy.*in: "lead"/);
+    const longer = score.replace("duration: 60", "duration: 300");
+    expect(() => engine.plan(read(longer))).toThrow(/too heavy/);
   });
 });

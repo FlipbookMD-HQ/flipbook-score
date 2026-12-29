@@ -6,7 +6,7 @@
   "required": ["version", "duration", "audio", "beats", "notes", "energy"],
   "properties": {
     "version": { "const": 1 },
-    "duration": { "type": "number", "exclusiveMinimum": 0, "maximum": 60 },
+    "duration": { "type": "number", "exclusiveMinimum": 0, "maximum": 300 },
     "audio": {
       "description": "The audio these times belong to. Compare the checksum before using them.",
       "type": "object",

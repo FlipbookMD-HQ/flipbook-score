@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { call, type Note } from "./call.js";
+import { setImmediate } from "node:timers/promises";
+import { type Note, startTrack } from "./call.js";
 import type { Issue } from "./issues.js";
 import type { Score } from "./parse.js";
 
@@ -54,10 +55,24 @@ interface Answer {
 /** A millionth of a second is far shorter than one sample. */
 const round = (seconds: number) => Math.round(seconds * 1e6) / 1e6;
 
+export interface RenderOptions {
+  /** Stops between two parts. */
+  signal?: AbortSignal;
+  /** Counts parts. */
+  onProgress?(progress: { done: number; total: number }): void;
+}
+
 /** Turns a score into stereo audio, a timing map and MIDI. Reads and writes no project files. */
-export async function renderScore(score: Score, { signal }: { signal?: AbortSignal } = {}): Promise<Track> {
+export async function renderScore(score: Score, { signal, onProgress }: RenderOptions = {}): Promise<Track> {
   signal?.throwIfAborted();
-  const { answer, left, right, midi } = call(await loadEngine(), "score_render", score);
+  const track = startTrack(await loadEngine(), score);
+  for (let done = 1; track.step(); done++) {
+    onProgress?.({ done, total: score.parts.length });
+    // Lets a cancel in, and anything else that waits.
+    await setImmediate();
+    signal?.throwIfAborted();
+  }
+  const { answer, left, right, midi } = track.finish();
   const { notes, gain, trimmed, beats, beatTimes, energy } = answer as Answer;
   const warnings: Issue[] = [];
   if (gain < 1) {

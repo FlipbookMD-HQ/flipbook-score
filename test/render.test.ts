@@ -46,7 +46,28 @@ describe("renderScore", () => {
   });
 
   it("handles the longest track", async () => {
-    expect((await renderScore(await score({ duration: "60" }))).left.length).toBe(60 * 48000);
+    const { left, timing } = await renderScore(await score({ duration: "300" }));
+    expect(left.length).toBe(300 * 48000);
+    expect(timing.duration).toBe(300);
+    expect(timing.notes.at(-1)!.time).toBeGreaterThan(298);
+  });
+
+  it("counts its parts, and stops between two of them", async () => {
+    const base = await score();
+    const parts = ["a", "b", "c"].map((id) => ({ ...base.parts[0]!, id }));
+    const seen: number[] = [];
+    const onProgress = ({ done, total }: { done: number; total: number }) => {
+      expect(total).toBe(3);
+      seen.push(done);
+    };
+    await renderScore({ ...base, parts }, { onProgress });
+    expect(seen).toEqual([1, 2, 3]);
+    const controller = new AbortController();
+    const stopped = renderScore(
+      { ...base, parts },
+      { signal: controller.signal, onProgress: () => controller.abort(new Error("stop")) },
+    );
+    await expect(stopped).rejects.toThrow("stop");
   });
 
   it("stops when it is cancelled first", async () => {

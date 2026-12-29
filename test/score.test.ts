@@ -59,11 +59,11 @@ describe("score files", () => {
 
   it("reports every mistake together, with line, field and fix", async () => {
     const found = await issues(
-      yaml({ head: "sede: 1", rhythm: "{ rule: euclidean, pulses: 17, steps: 16 }", duration: "61" }),
+      yaml({ head: "sede: 1", rhythm: "{ rule: euclidean, pulses: 17, steps: 16 }", duration: "301" }),
     );
     expect(found).toEqual([
       expect.objectContaining({ path: "sede", line: 5, hint: 'Did you mean "seed"?' }),
-      expect.objectContaining({ path: "duration", line: 3, hint: expect.stringContaining("at most 60") }),
+      expect.objectContaining({ path: "duration", line: 3, hint: expect.stringContaining("at most 300") }),
       expect.objectContaining({
         path: "parts[0].rhythm.pulses",
         hint: expect.stringContaining("at most 16"),
