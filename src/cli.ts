@@ -64,17 +64,29 @@ async function check(args: string[]): Promise<Result> {
   return { files: [file], warnings: [...warnings, ...track.warnings], text };
 }
 
-async function exportScore(args: string[]): Promise<Result> {
+/** A short song is ready before anybody could read this. */
+const PROGRESS_AFTER_MS = 1000;
+
+async function exportScore(args: string[], { err }: Output): Promise<Result> {
   const { input, values } = parse(args, { json: { type: "boolean" }, output: { type: "string" } });
   const { root, score, warnings } = await loadScore(input);
-  const track = await renderScore(score);
+  const started = performance.now();
+  let shown = 0;
+  const track = await renderScore(score, {
+    onProgress({ done, total }) {
+      const quarter = Math.floor((done / total) * 4);
+      if (values.json || quarter === shown || performance.now() - started < PROGRESS_AFTER_MS) return;
+      shown = quarter;
+      err(`  Making the sound: ${quarter * 25}%`);
+    },
+  });
   const dir = (values.output as string | undefined) ?? path.join(root, "build");
   const { files } = await cancellable((signal) => writeTrack(track, dir, { signal }));
-  const shown = files.map((file) => path.relative(process.cwd(), file) || file);
+  const paths = files.map((file) => path.relative(process.cwd(), file) || file);
   return {
-    files: shown,
+    files: paths,
     warnings: [...warnings, ...track.warnings],
-    text: `${score.duration} s, ${track.timing.notes.length} notes\n${shown.map((file) => `    ${file}`).join("\n")}`,
+    text: `${score.duration} s, ${track.timing.notes.length} notes\n${paths.map((file) => `    ${file}`).join("\n")}`,
   };
 }
 
@@ -120,7 +132,7 @@ export async function main(
   try {
     const run = COMMANDS.get(command);
     if (!run) throw usage(`Unknown command: ${JSON.stringify(command)}.`);
-    const { files, warnings, text } = await run(rest);
+    const { files, warnings, text } = await run(rest, output);
     print(true, files, warnings, []);
     if (!json) output.out(`\n  Flipbook Score: ${text}\n`);
     return 0;

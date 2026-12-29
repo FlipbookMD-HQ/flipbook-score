@@ -18,8 +18,12 @@ const LOUDEST: f64 = 0.98;
 const LAST_FADE: f64 = 0.3;
 /// Quieter notes can be cut off without anybody hearing it: 40 dB below full level.
 const AUDIBLE: f64 = 0.01;
-/// Sine waves times seconds. This takes about 20 seconds to play.
+/// Samples that one energy value describes.
+const ENERGY_STEP: usize = SAMPLE_RATE / ENERGY_RATE;
+/// Sine waves times seconds, for each minute of a track. This takes about 20 seconds to play.
 const MAX_WORK: f64 = 120_000.0;
+/// How many parts to name when a score is too heavy.
+const HEAVIEST: usize = 3;
 
 #[derive(Debug)]
 pub struct Audio {
@@ -49,9 +53,9 @@ struct Stage<'a> {
     channels: Vec<Channel<'a>>,
 }
 
-type Instruments<'a> = BTreeMap<&'a str, Instrument>;
+pub type Instruments<'a> = BTreeMap<&'a str, Instrument>;
 
-fn instruments(score: &Score) -> Result<Instruments<'_>, ScoreError> {
+pub fn instruments(score: &Score) -> Result<Instruments<'_>, ScoreError> {
     let sounds = score.sounds.iter();
     sounds
         .map(|(name, sound)| Ok((name.as_str(), Instrument::new(name, sound)?)))
@@ -90,41 +94,61 @@ impl<'a> Stage<'a> {
     }
 
     fn check_work(&self) -> Result<(), ScoreError> {
-        let work: f64 = self
+        let mut work: Vec<(f64, &str)> = self
             .channels
             .iter()
-            .flat_map(|channel| {
-                channel
-                    .notes
-                    .iter()
-                    .map(move |note| (channel.instrument, note))
+            .map(|channel| {
+                // Not in whole numbers: in WebAssembly they have 32 bits, and a heavy score has more.
+                let seconds: f64 = (channel.notes.iter())
+                    .map(|note| {
+                        let length = channel.instrument.frames(note.duration);
+                        length.min(self.frames - self.start(note)) as f64 / SAMPLE_RATE as f64
+                    })
+                    .sum();
+                let waves = channel.instrument.waves() as f64;
+                (seconds * waves, channel.part.id.as_str())
             })
-            .map(|(instrument, note)| {
-                let length = instrument
-                    .frames(note.duration)
-                    .min(self.frames - self.start(note));
-                (length * instrument.waves()) as f64 / SAMPLE_RATE as f64
-            })
-            .sum();
-        if work > MAX_WORK {
-            return Err(ScoreError::score(
-                "The score is too heavy to play.",
-                "Use shorter releases, fewer partials or fewer notes.",
-            ));
+            .collect();
+        let most = MAX_WORK * (self.score.duration / 60.0).max(1.0);
+        if work.iter().map(|(waves, _)| waves).sum::<f64>() <= most {
+            return Ok(());
         }
-        Ok(())
+        work.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let names: Vec<String> = (work.iter().take(HEAVIEST))
+            .filter(|(waves, _)| *waves > 0.0)
+            .map(|(_, id)| format!("{id:?}"))
+            .collect();
+        Err(ScoreError::score(
+            format!(
+                "The score is too heavy to play. The most work is in: {}.",
+                names.join(", ")
+            ),
+            "Use shorter releases, fewer partials or fewer notes.",
+        ))
     }
 
-    /// Adds one part to `own`, before its volume and position. Returns whether a note that could
-    /// still be heard was cut off by the end of the track.
-    fn play(&self, channel: &Channel, own: &mut [f64]) -> Result<bool, ScoreError> {
+    /// Adds a stretch of one part to `own`, which starts at the frame `first`, before its volume and
+    /// position. Every sample is the same as when the whole part is played. Returns whether a note
+    /// that could still be heard was cut off by the end of the track.
+    fn play(&self, channel: &Channel, first: usize, own: &mut [f64]) -> Result<bool, ScoreError> {
+        let last = first + own.len();
         let instrument = channel.instrument;
         let mut sound = Vec::new();
         let mut cut = false;
         for note in &channel.notes {
             let from = self.start(note);
             let wanted = from + instrument.frames(note.duration);
-            let end = wanted.min(self.frames);
+            let mut end = wanted.min(self.frames);
+            if end <= first || from >= last {
+                continue;
+            }
+            let ends_with_track = wanted > end;
+            if !ends_with_track {
+                // Nothing after this stretch is needed, except to finish the block of samples that it
+                // ends in, because values glide to the end of a block. A note that fades at the end
+                // of the track is always whole, because its fade depends on its length.
+                end = end.min(from + (last - from).next_multiple_of(BLOCK));
+            }
             // Each note gets its own noise.
             let mut random =
                 (channel.part).random(self.score.seed, &format!("noise/{}", note.index));
@@ -132,12 +156,14 @@ impl<'a> Stage<'a> {
             sound.resize(end - from, 0.0);
             let voice = voice(note, self.tempo);
             instrument.play(&voice, note.velocity * LEVEL, &mut random, &mut sound)?;
-            if wanted > end {
+            if ends_with_track {
                 let length = (end - from) as f64 / SAMPLE_RATE as f64;
                 cut |= instrument.level(length, note.duration) > AUDIBLE;
                 fade_out(&mut sound);
             }
-            for (out, value) in own[from..end].iter_mut().zip(&sound) {
+            let (start, end) = (from.max(first), end.min(last));
+            let heard = &sound[start - from..end - from];
+            for (out, value) in own[start - first..end - first].iter_mut().zip(heard) {
                 *out += value;
             }
         }
@@ -161,22 +187,44 @@ pub fn check(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<(), ScoreEr
     Stage::new(score, tempo, notes, &instruments(score)?).map(|_| ())
 }
 
-/// Plays one part alone, in mono, before its volume and position.
-pub fn render_part(
+/// A stretch of one part alone, in mono, before its volume and position.
+#[derive(Debug, PartialEq)]
+pub struct Section {
+    pub samples: Vec<f32>,
+    /// The loudest moment.
+    pub peak: f64,
+    /// How strong each short stretch is. `Energy` compares these with the strongest of the track.
+    pub power: Vec<f64>,
+}
+
+/// Plays the frames `range` of one part. The start must be where an energy value starts.
+pub fn render_section(
     score: &Score,
     tempo: &Tempo,
     notes: &[Note],
     id: &str,
-) -> Result<Vec<f32>, ScoreError> {
+    range: std::ops::Range<usize>,
+) -> Result<Section, ScoreError> {
     let instruments = instruments(score)?;
     let stage = Stage::new(score, tempo, notes, &instruments)?;
     let Some(channel) = stage.channels.iter().find(|channel| channel.part.id == id) else {
         let message = format!("The part {id:?} does not exist.");
         return Err(ScoreError::score(message, "Use the id of a part."));
     };
-    let mut own = vec![0.0f64; stage.frames];
-    stage.play(channel, &mut own)?;
-    Ok(own.into_iter().map(|v| v as f32).collect())
+    let end = range.end.min(stage.frames);
+    if range.start >= end || !range.start.is_multiple_of(ENERGY_STEP) {
+        return Err(ScoreError::score(
+            "The section cannot be played.",
+            format!("Start inside the track, at a multiple of {ENERGY_STEP} samples."),
+        ));
+    }
+    let mut own = vec![0.0f64; end - range.start];
+    stage.play(channel, range.start, &mut own)?;
+    Ok(Section {
+        peak: own.iter().fold(0.0, |max, v| v.abs().max(max)),
+        power: strength(own.len(), |i| own[i] * own[i]),
+        samples: own.into_iter().map(|v| v as f32).collect(),
+    })
 }
 
 /// Plays one note until its release ends, in mono.
@@ -202,52 +250,83 @@ pub fn render_note(
     Ok(out.into_iter().map(|v| v as f32).collect())
 }
 
-/// Plays the notes into stereo audio of exactly the score's length.
-pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, ScoreError> {
-    let instruments = instruments(score)?;
-    let stage = Stage::new(score, tempo, notes, &instruments)?;
-    let frames = stage.frames;
-    let mut left = vec![0.0f64; frames];
-    let mut right = vec![0.0f64; frames];
-    let mut own = vec![0.0f64; frames];
-    let mut trimmed = Vec::new();
-    let mut energy = BTreeMap::new();
-    for channel in &stage.channels {
-        own.fill(0.0);
+/// Plays the notes into stereo audio of exactly the score's length, one part at a time.
+pub struct Mixer<'a> {
+    stage: Stage<'a>,
+    next: usize,
+    left: Vec<f64>,
+    right: Vec<f64>,
+    own: Vec<f64>,
+    trimmed: Vec<String>,
+    energy: BTreeMap<String, Vec<f64>>,
+}
+
+impl<'a> Mixer<'a> {
+    pub fn new(
+        score: &'a Score,
+        tempo: &'a Tempo,
+        notes: &'a [Note],
+        instruments: &'a Instruments,
+    ) -> Result<Self, ScoreError> {
+        let stage = Stage::new(score, tempo, notes, instruments)?;
+        let frames = stage.frames;
+        Ok(Self {
+            stage,
+            next: 0,
+            left: vec![0.0; frames],
+            right: vec![0.0; frames],
+            own: vec![0.0; frames],
+            trimmed: Vec::new(),
+            energy: BTreeMap::new(),
+        })
+    }
+
+    /// Adds the next part. Returns false when there is none left.
+    pub fn step(&mut self) -> Result<bool, ScoreError> {
+        let Some(channel) = self.stage.channels.get(self.next) else {
+            return Ok(false);
+        };
+        self.next += 1;
+        self.own.fill(0.0);
+        let own = &mut self.own;
         let heard = channel.left + channel.right > 0.0;
-        if stage.play(channel, &mut own)? && heard {
-            trimmed.push(channel.part.id.clone());
+        if self.stage.play(channel, 0, own)? && heard {
+            self.trimmed.push(channel.part.id.clone());
         }
         for (i, value) in own.iter().enumerate() {
-            left[i] += value * channel.left;
-            right[i] += value * channel.right;
+            self.left[i] += value * channel.left;
+            self.right[i] += value * channel.right;
         }
-        let power = |i: usize| own[i] * own[i];
         let level = if heard {
-            strength(frames, power)
+            strength(own.len(), |i| own[i] * own[i])
         } else {
-            strength(frames, |_| 0.0)
+            strength(own.len(), |_| 0.0)
         };
-        energy.insert(channel.part.id.clone(), level);
+        self.energy.insert(channel.part.id.clone(), relative(level));
+        Ok(true)
     }
-    let energy = Energy {
-        rate: ENERGY_RATE,
-        mix: strength(frames, |i| left[i] * left[i] + right[i] * right[i]),
-        parts: energy,
-    };
 
-    let samples = left.iter().chain(&right);
-    let peak = samples.fold(0.0f64, |max, v| max.max(v.abs()));
-    // Turn a mix that is too loud down as a whole, so its sound does not change.
-    let gain = if peak > LOUDEST { LOUDEST / peak } else { 1.0 };
-    let finish = |side: Vec<f64>| side.into_iter().map(|v| (v * gain) as f32).collect();
-    Ok(Audio {
-        trimmed,
-        energy,
-        left: finish(left),
-        right: finish(right),
-        gain,
-    })
+    /// The mix of every part that was added.
+    pub fn finish(self) -> Audio {
+        let Self { left, right, .. } = self;
+        let mix = strength(left.len(), |i| left[i] * left[i] + right[i] * right[i]);
+        let samples = left.iter().chain(&right);
+        let peak = samples.fold(0.0f64, |max, v| max.max(v.abs()));
+        // Turn a mix that is too loud down as a whole, so its sound does not change.
+        let gain = if peak > LOUDEST { LOUDEST / peak } else { 1.0 };
+        let finish = |side: Vec<f64>| side.into_iter().map(|v| (v * gain) as f32).collect();
+        Audio {
+            trimmed: self.trimmed,
+            energy: Energy {
+                rate: ENERGY_RATE,
+                mix: relative(mix),
+                parts: self.energy,
+            },
+            left: finish(left),
+            right: finish(right),
+            gain,
+        }
+    }
 }
 
 /// One part's place in the mix.
@@ -274,16 +353,19 @@ impl<'a> Channel<'a> {
     }
 }
 
-/// The root mean square of each short stretch of sound, relative to the strongest one.
+/// The root mean square of each short stretch of sound.
 fn strength(frames: usize, power: impl Fn(usize) -> f64) -> Vec<f64> {
-    let step = SAMPLE_RATE / ENERGY_RATE;
-    let levels: Vec<f64> = (0..frames.div_ceil(step))
+    (0..frames.div_ceil(ENERGY_STEP))
         .map(|n| {
-            let range = n * step..((n + 1) * step).min(frames);
+            let range = n * ENERGY_STEP..((n + 1) * ENERGY_STEP).min(frames);
             let length = range.len() as f64;
             (range.map(&power).sum::<f64>() / length).sqrt()
         })
-        .collect();
+        .collect()
+}
+
+/// Compares every value with the strongest one.
+fn relative(levels: Vec<f64>) -> Vec<f64> {
     let most = levels.iter().fold(0.0f64, |max, v| max.max(*v));
     let round = |v: f64| {
         if most > 0.0 {

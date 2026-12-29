@@ -16,7 +16,7 @@ flipbook score new my-song                         # a short song that already p
 flipbook score export my-song                      # writes to my-song/build/
 ```
 
-A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhythm rule with a melody rule:
+A score has a seed, a length of up to 300 seconds, a scale and up to 32 parts. Each part joins a rhythm rule with a melody rule:
 
 | Rhythm      | What it does                                                      |
 | ----------- | ----------------------------------------------------------------- |
@@ -50,7 +50,7 @@ Notes that still sound when the track ends are faded out, with a warning that na
 
 ### Export
 
-`export` writes three files that belong together. If it fails or you cancel it, the earlier three stay as they were.
+`export` writes three files that belong together. If it fails or you cancel it, the earlier three stay as they were. A long song shows how far it is.
 
 | File         | What it is for                                                                                                    |
 | ------------ | ----------------------------------------------------------------------------------------------------------------- |
@@ -69,7 +69,7 @@ import { createEngine } from "@flipbook-md/score/browser";
 
 const engine = await createEngine(wasm); // the content of @flipbook-md/score/engine.wasm
 const { score, issues } = engine.parse(text);
-if (score) engine.renderPart(score, "lead"); // mono samples, before volume and position
+if (score) engine.renderSection(score, "lead", 0, 8 * 48_000); // 8 seconds in mono, before volume and position
 ```
 
 ## Develop

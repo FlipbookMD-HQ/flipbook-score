@@ -1,5 +1,6 @@
 use flipbook_score_engine::{
-    compose, plan, render, render_note, render_part, Note, Trial, SAMPLE_RATE,
+    compose, plan, render, render_note, render_section, Note, ScoreError, Section, Trial,
+    SAMPLE_RATE,
 };
 
 const EVEN: &str =
@@ -36,6 +37,10 @@ fn score(seed: u32, mode: &str, duration: f64, parts: &str) -> String {
     format!(
         r#"{{"seed":{seed},"duration":{duration},"beatsPerBar":4,"tempo":[{{"beat":0,"bpm":120,"curve":"step"}}],"scale":{{"root":45,"mode":"{mode}"}},"sounds":{SOUNDS},"parts":[{parts}]}}"#
     )
+}
+/// One part alone, for the whole track.
+fn whole(json: &[u8], id: &str) -> Result<Vec<f32>, ScoreError> {
+    render_section(json, id, 0..usize::MAX).map(|section| section.samples)
 }
 fn notes(json: &str) -> Vec<Note> {
     compose(json.as_bytes()).unwrap().1
@@ -166,7 +171,7 @@ fn explains_invalid_scores() {
         "parts[0].rhythm.pulses must be from 0 to 16."
     );
     assert!(with(r#""steps":16"#, r#""steps":0"#).contains("steps"));
-    assert!(with(r#""duration":1"#, r#""duration":61"#).starts_with("duration"));
+    assert!(with(r#""duration":1"#, r#""duration":301"#).starts_with("duration"));
     assert!(with(r#""duration":1"#, r#""duration":0"#).starts_with("duration"));
     assert!(with(r#""bpm":120"#, r#""bpm":0"#).starts_with("tempo[0].bpm"));
     assert!(with(r#"[{"beat":0"#, r#"[{"beat":1"#).contains("beat 0"));
@@ -225,11 +230,26 @@ fn refuses_missing_sounds_and_too_much_work() {
             r#""sustain":1,"release":5"#,
         );
     let json = score(1, "minor", 60.0, &part("a", dense, RULES[0])).replace(SOUNDS, &heavy);
-    assert!(render(json.as_bytes())
-        .err()
-        .unwrap()
-        .message
-        .contains("too heavy"));
+    let error = render(json.as_bytes()).err().unwrap();
+    assert!(error.message.contains("too heavy"));
+    assert!(error.message.contains(r#"in: "a"."#), "{}", error.message);
+}
+
+#[test]
+fn a_long_track_may_be_as_dense_as_a_short_one() {
+    let dense = r#"{"rule":"steps","pattern":"x","step":0.0625,"gate":1,"chance":1}"#;
+    let busy = SOUNDS
+        .replace(r#"[1,"1/2",0.3]"#, &format!("[{}1]", "1,".repeat(31)))
+        .replace(
+            r#""sustain":0,"release":0.03"#,
+            r#""sustain":1,"release":1.8"#,
+        );
+    let make = |duration| {
+        let json = score(1, "minor", duration, &part("a", dense, RULES[0]));
+        plan(json.replace(SOUNDS, &busy).as_bytes()).map(|_| ())
+    };
+    assert_eq!(make(60.0).err().map(|e| e.message), None);
+    assert_eq!(make(300.0).err().map(|e| e.message), None);
 }
 
 const HELD: &str = r#"{"rule":"steps","pattern":"x","step":1,"gate":1,"chance":1}"#;
@@ -362,8 +382,8 @@ fn parts_played_alone_add_up_to_the_track() {
         &format!("{},{hiss}", part("a", EVEN, RULES[0])),
     );
     let track = render(json.as_bytes()).unwrap();
-    let a = render_part(json.as_bytes(), "a").unwrap();
-    let b = render_part(json.as_bytes(), "b").unwrap();
+    let a = whole(json.as_bytes(), "a").unwrap();
+    let b = whole(json.as_bytes(), "b").unwrap();
     assert_eq!(a.len(), track.audio.left.len());
     for i in 0..a.len() {
         let gain = track.audio.gain as f32;
@@ -371,7 +391,7 @@ fn parts_played_alone_add_up_to_the_track() {
         assert!((left - track.audio.left[i]).abs() < 1e-6);
         assert!((a[i] * gain - track.audio.right[i]).abs() < 1e-6);
     }
-    assert!(render_part(json.as_bytes(), "c").is_err());
+    assert!(whole(json.as_bytes(), "c").is_err());
 }
 
 #[test]
@@ -449,7 +469,7 @@ fn a_part_seed_changes_only_its_part() {
         score(1, "minor", 8.0, &parts)
     };
     let (plain, own) = (make(""), make(r#","seed":9"#));
-    let play = |json: &str, id| render_part(json.as_bytes(), id).unwrap();
+    let play = |json: &str, id| whole(json.as_bytes(), id).unwrap();
     assert_eq!(play(&plain, "b"), play(&own, "b"));
     assert_ne!(play(&plain, "a"), play(&own, "a"));
     // It takes the place of the score's seed, so the same number changes nothing.
@@ -462,8 +482,8 @@ fn a_renamed_part_and_a_copy_keep_their_notes_and_noise() {
     let (old, new) = (one("a", ""), one("b", r#","seedName":"a""#));
     assert_ne!(music(&old), music(&one("b", "")));
     assert_eq!(music(&old), music(&new));
-    let a = render_part(old.as_bytes(), "a").unwrap();
-    assert_eq!(a, render_part(new.as_bytes(), "b").unwrap());
+    let a = whole(old.as_bytes(), "a").unwrap();
+    assert_eq!(a, whole(new.as_bytes(), "b").unwrap());
 }
 
 #[test]
@@ -477,7 +497,7 @@ fn equal_blocks_play_the_same_phrase() {
         assert_eq!((a.0 + 4.0, a.1, a.2, a.3), *b);
     }
     // The noise is the same too: 4 seconds later, after the first block has rung out.
-    let sound = render_part(json.as_bytes(), "a").unwrap();
+    let sound = whole(json.as_bytes(), "a").unwrap();
     let length = 3 * SAMPLE_RATE;
     assert_eq!(sound[..length], sound[4 * SAMPLE_RATE..][..length]);
 }
@@ -546,7 +566,69 @@ fn a_muted_part_is_missing_from_the_track_but_can_be_planned() {
         .iter()
         .any(|n| n.part == "b"));
     assert_eq!(
-        render_part(json.as_bytes(), "b").unwrap(),
-        render_part(make("").as_bytes(), "b").unwrap()
+        whole(json.as_bytes(), "b").unwrap(),
+        whole(make("").as_bytes(), "b").unwrap()
     );
+}
+
+/// Four kinds of sound, long releases and changing tempo, so that notes cross every edge.
+fn every_kind(duration: f64) -> String {
+    let envelope = r#""envelope":{"attack":0.01,"decay":0.4,"sustain":0.4,"release":1.3}"#;
+    let kinds = [
+        r#""kind":"additive","partials":[1,"0.5 * exp(-3 * t)",0.2]"#,
+        r#""kind":"fm","ratio":2.01,"index":"4 * exp(-3 * t)""#,
+        r#""kind":"resonator","modes":[1,2.7,5.4],"decay":1.5"#,
+        r#""kind":"noise","filter":"band","cutoff":"freq * 4","q":2"#,
+    ];
+    let sounds: Vec<String> = (kinds.iter().enumerate())
+        .map(|(i, kind)| format!(r#""s{i}":{{{kind},{envelope}}}"#))
+        .collect();
+    let parts: Vec<String> = (0..kinds.len())
+        .map(|i| part(&format!("p{i}"), EVEN, RULES[i % 3]).replace("wave", &format!("s{i}")))
+        .collect();
+    score(3, "minor", duration, &parts.join(","))
+        .replace(SOUNDS, &format!("{{{}}}", sounds.join(",")))
+        .replace(STEADY, RISE)
+}
+
+#[test]
+fn sections_join_into_the_whole_part() {
+    // The track ends in the middle of an energy value and of several notes.
+    let json = every_kind(9.31);
+    let energy = render(json.as_bytes()).unwrap().audio.energy.parts;
+    let step = SAMPLE_RATE / 60;
+    for id in ["p0", "p1", "p2", "p3"] {
+        let all = render_section(json.as_bytes(), id, 0..usize::MAX).unwrap();
+        assert!(all.peak > 0.0);
+        // Shorter and longer than the longest note.
+        for length in [97 * step, 180 * step] {
+            let mut joined = Section {
+                samples: Vec::new(),
+                peak: 0.0,
+                power: Vec::new(),
+            };
+            while joined.samples.len() < all.samples.len() {
+                let from = joined.samples.len();
+                let next = render_section(json.as_bytes(), id, from..from + length).unwrap();
+                joined.samples.extend(next.samples);
+                joined.power.extend(next.power);
+                joined.peak = joined.peak.max(next.peak);
+            }
+            assert!(joined == all, "{id}, {length}");
+        }
+        let most = all.power.iter().fold(0.0f64, |max, v| max.max(*v));
+        let relative: Vec<f64> = (all.power.iter())
+            .map(|v| (v / most * 1000.0).round() / 1000.0)
+            .collect();
+        assert_eq!(relative, energy[id]);
+    }
+}
+
+#[test]
+fn refuses_sections_outside_the_track_or_between_energy_values() {
+    let json = every_kind(1.0);
+    for range in [1..800, 48_000..49_000, 800..800] {
+        let error = render_section(json.as_bytes(), "p0", range).unwrap_err();
+        assert!(error.message.contains("section"), "{}", error.message);
+    }
 }
