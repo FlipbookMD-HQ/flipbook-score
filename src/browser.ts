@@ -35,6 +35,22 @@ export interface Plan {
   endBeat: number;
 }
 
+/** A section starts at a multiple of this many samples, so that its `power` fits the track's. */
+export const SECTION_STEP = SAMPLE_RATE / 60;
+
+/** A stretch of one part alone, before its volume and position. */
+export interface Section {
+  /** Mono. Shorter than asked when the track ends first. */
+  samples: Float32Array<ArrayBuffer>;
+  /** The loudest moment. */
+  peak: number;
+  /**
+   * How strong each `SECTION_STEP` is. Divided by the part's highest one in the whole track, this
+   * is the energy in `beats.json`.
+   */
+  power: number[];
+}
+
 /** The engine. Its calls take a while and block, so run them in a worker. */
 export interface Engine {
   /** Reads a score file's text, with the same checks and messages as the command line. */
@@ -42,10 +58,12 @@ export interface Engine {
   /** Notes and timing without sound. Throws `ScoreError` for a score that is too heavy to play. */
   plan(score: Score): Plan;
   /**
-   * One part alone, in mono, before its volume and position. Throws `ScoreError` when, for
-   * example, a formula divides by zero while a note plays.
+   * A stretch of one part, from the sample `from` up to `to`. It takes as long as its own length,
+   * not the track's, and has the same samples as the whole part. `from` must be a multiple of
+   * `SECTION_STEP`. Throws `ScoreError` when, for example, a formula divides by zero while a note
+   * plays.
    */
-  renderPart(score: Score, id: string): Float32Array<ArrayBuffer>;
+  renderSection(score: Score, id: string, from: number, to: number): Section;
   /** One note, to try a sound. `duration` is the seconds until the key is released. */
   renderNote(
     score: Score,
@@ -83,7 +101,10 @@ export async function createEngine(wasm: BufferSource): Promise<Engine> {
       };
       return { notes: answer.notes, beatTimes: answer.beatTimes, endBeat: answer.beats };
     },
-    renderPart: (score, part) => call(module, "score_solo", { score, part }).left,
+    renderSection(score, part, from, to) {
+      const { answer, left } = call(module, "score_solo", { score, part, section: [from, to] });
+      return { samples: left, ...(answer as Pick<Section, "peak" | "power">) };
+    },
     renderNote: (score, sound, note) => call(module, "score_solo", { score, note: { sound, ...note } }).left,
   };
 }

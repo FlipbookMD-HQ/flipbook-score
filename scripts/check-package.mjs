@@ -29,7 +29,7 @@ const files = readdirSync("build").sort().join();
 const wasm = readFileSync(new URL(import.meta.resolve("@flipbook-md/score/engine.wasm")));
 const engine = await createEngine(wasm);
 const { score } = engine.parse(readFileSync("first.score.yml", "utf8"));
-if (!engine.renderPart(score, "lead").some((v) => v)) throw new Error("The browser entry is silent");
+if (!engine.renderSection(score, "lead", 0, 48000).samples.some((v) => v)) throw new Error("The browser entry is silent");
 if (await main(["new", "song"])) throw new Error("new failed");
 if (await main(["check", "song"])) throw new Error("The new song has a mistake");
 if (files !== "beats.json,track.mid,track.wav") throw new Error("Wrong files: " + files);

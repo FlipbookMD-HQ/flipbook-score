@@ -58,12 +58,19 @@ async function webAssembly() {
     const start = performance.now();
     const at = exports.score_alloc(json.length);
     new Uint8Array(exports.memory.buffer, at, json.length).set(json);
-    const output = exports.score_render(at, json.length);
+    const read = (at) => new Uint32Array(exports.memory.buffer, at, 6);
+    const text = (from, size) => Buffer.from(exports.memory.buffer, from, size).toString();
+    const answer = ([status, from, size]) => {
+      if (status !== 0) throw new Error(text(from, size));
+      return JSON.parse(text(from, size));
+    };
+    const render = answer(read(exports.score_start(at, json.length)));
+    while (answer(read(exports.score_step(render))));
+    const output = exports.score_finish(render);
     times.push(performance.now() - start);
-    const [status, text, size, left, right, length] = new Uint32Array(exports.memory.buffer, output, 6);
-    if (status !== 0) throw new Error("The engine failed");
+    const [, , , left, right, length] = read(output);
     hash ??= fnv([left, right].map((from) => new Float32Array(exports.memory.buffer, from, length)));
-    notes ??= JSON.parse(Buffer.from(exports.memory.buffer, text, size).toString()).notes;
+    notes ??= answer(read(output)).notes;
   }
   return { times, hash, notes };
 }

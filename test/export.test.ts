@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import schema from "../schema/beats.schema.json" with { type: "json" };
 import { loadScore, renderScore, type Score, type TimingMap, type Track, writeTrack } from "../src/index.js";
 import { folder, run, yaml } from "./helpers.js";
@@ -253,6 +253,22 @@ describe("a failed export", () => {
     expect(await fs.readdir(dir)).toEqual(["beats.json"]);
   });
 
+  it("says how far a slow export is", async () => {
+    const { file } = await make(1);
+    expect((await run("export", file)).err).not.toContain("%");
+    // Every look at the clock is two seconds later.
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 2000));
+    try {
+      expect((await run("export", file)).err).toContain("Making the sound: 100%");
+      const { out, err } = await run("export", file, "--json");
+      expect(JSON.parse(out)).toMatchObject({ ok: true });
+      expect(err).toBe("");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("keeps the earlier set after Ctrl+C", async () => {
     const { file } = await make(1, "30");
     const build = path.join(path.dirname(file), "build");
@@ -271,5 +287,20 @@ describe("a failed export", () => {
     expect(await contents(build)).toEqual(before);
     expect((await fs.readdir(build)).sort()).toEqual(FILES);
     expect(process.listenerCount("SIGINT")).toBe(listeners);
+  });
+});
+
+// Made with Score 0.3.0. A change here means that songs people already have would sound different.
+describe("songs from earlier versions", () => {
+  it.each([
+    ["starter/track", "16107c69dd639a7e", "d44ba185539dfee2", "2513f1da89fd53cf"],
+    ["examples/band", "ffa4e996adb8d711", "68002cd54b704648", "2cc5cebf4aff213e"],
+    ["examples/first", "72fa65bff65a1baf", "414e0c64c5445765", "648cf69d660eaa57"],
+    ["examples/track", "fc4a1e4a096cd53d", "943df2b6de595d9c", "d64ad2685c9aed21"],
+  ])("exports %s exactly as before", async (name, ...before) => {
+    const { score } = await loadScore(new URL(`../${name}.score.yml`, import.meta.url).pathname);
+    const { files } = await writeTrack(await renderScore(score), await folder({}));
+    const now = await Promise.all(files.map(async (file) => sha256(await fs.readFile(file)).slice(0, 16)));
+    expect(now).toEqual(before);
   });
 });

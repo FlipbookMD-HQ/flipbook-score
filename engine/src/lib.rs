@@ -17,7 +17,7 @@ mod tempo;
 
 pub use error::ScoreError;
 pub use formula::Formula;
-pub use render::{Audio, SAMPLE_RATE};
+pub use render::{Audio, Section, SAMPLE_RATE};
 pub use score::{Note, Score};
 
 use tempo::Tempo;
@@ -47,20 +47,28 @@ pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
 
 /// Reads a score from JSON and makes its notes and sound.
 pub fn render(json: &[u8]) -> Result<Track, ScoreError> {
-    let (score, mut notes) = compose(json)?;
+    let (score, notes) = compose(json)?;
     let tempo = Tempo::new(&score.tempo);
-    let audio = render::render(&score, &tempo, &notes)?;
+    let instruments = render::instruments(&score)?;
+    let mut mixer = render::Mixer::new(&score, &tempo, &notes, &instruments)?;
+    while mixer.step()? {}
+    let audio = mixer.finish();
+    Ok(track(&score, &tempo, notes, audio))
+}
+
+/// Puts the sound together with everything else that belongs to a track.
+fn track(score: &Score, tempo: &Tempo, mut notes: Vec<Note>, audio: Audio) -> Track {
     // A muted part is missing from the track. It was still played, to find its mistakes.
     let muted = |note: &Note| score.parts.iter().any(|p| p.mute && p.id == note.part);
     notes.retain(|note| !muted(note));
-    let (beats, beat_times) = beats(&score, &tempo);
-    Ok(Track {
+    let (beats, beat_times) = beats(score, tempo);
+    Track {
         beat_times,
-        midi: midi::write(&score, &tempo, &notes),
+        midi: midi::write(score, tempo, &notes),
         notes,
         audio,
         beats,
-    })
+    }
 }
 
 /// The beat where the track ends, and the seconds of every whole beat before it.
@@ -90,10 +98,14 @@ pub fn plan(json: &[u8]) -> Result<Plan, ScoreError> {
     })
 }
 
-/// Plays one part alone, in mono, before its volume and position.
-pub fn render_part(json: &[u8], id: &str) -> Result<Vec<f32>, ScoreError> {
+/// Plays a stretch of one part alone, in mono, before its volume and position. `range` is in frames.
+pub fn render_section(
+    json: &[u8],
+    id: &str,
+    range: std::ops::Range<usize>,
+) -> Result<Section, ScoreError> {
     let (score, notes) = compose(json)?;
-    render::render_part(&score, &Tempo::new(&score.tempo), &notes, id)
+    render::render_section(&score, &Tempo::new(&score.tempo), &notes, id, range)
 }
 
 /// One note, to try a sound.

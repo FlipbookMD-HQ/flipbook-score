@@ -438,7 +438,9 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
   return parts;
 }
 
-const BEAT = { min: 0, max: 1000 };
+const MAX_SECONDS = 300;
+/** The last beat of the longest track at the fastest tempo. */
+const BEAT = { min: 0, max: 1500 };
 
 function readBlocks(from: Fields, at: FieldPath, reader: FieldReader): Block[] {
   const values = reader.array(from, "blocks", at);
@@ -513,7 +515,7 @@ export function readScore(text: string, file: string, checkFormulas: FormulaChec
   if (!from || !reader.version(from)) throw new ScoreError(reader.issues);
 
   const seed = reader.number(from, "seed", [], SEED, true) ?? 0;
-  const duration = reader.number(from, "duration", [], { above: 0, max: 60 }, true) ?? 0;
+  const duration = reader.number(from, "duration", [], { above: 0, max: MAX_SECONDS }, true) ?? 0;
   const beatsPerBar = reader.number(from, "beatsPerBar", [], { min: 1, max: 16, integer: true }) ?? 4;
   const scale = reader.object(from.scale, ["scale"], ["root", "mode"]);
   const scaleRoot = parseNote(scale?.root);

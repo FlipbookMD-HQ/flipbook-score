@@ -4,10 +4,11 @@ use crate::ScoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const MAX_SECONDS: f64 = 60.0;
+pub const MAX_SECONDS: f64 = 300.0;
 pub const MAX_NOTES: usize = 100_000;
 const MAX_PARTS: usize = 32;
-const MAX_BEAT: f64 = 1000.0;
+/// The last beat of the longest track at the fastest tempo.
+const MAX_BEAT: f64 = 1500.0;
 const MAX_BLOCKS: usize = 64;
 
 /// A score as the TypeScript reader sends it: checked, with every default filled in.
