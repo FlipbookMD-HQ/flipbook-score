@@ -41,94 +41,194 @@ pub struct Energy {
     pub parts: BTreeMap<String, Vec<f64>>,
 }
 
-/// Plays the notes into stereo audio of exactly the score's length.
-pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, ScoreError> {
-    let rate = SAMPLE_RATE as f64;
-    let mut instruments = BTreeMap::new();
-    for (name, sound) in &score.sounds {
-        instruments.insert(name.as_str(), Instrument::new(name, sound)?);
-    }
-    let mut channels = Vec::with_capacity(score.parts.len());
-    for part in &score.parts {
-        let Some(instrument) = instruments.get(part.sound.as_str()) else {
-            let message = format!("The part {:?} uses a sound that does not exist.", part.id);
-            return Err(ScoreError::score(message, "Add it to sounds."));
-        };
-        let own = notes.iter().filter(|note| note.part == part.id).collect();
-        channels.push(Channel::new(part, instrument, own));
-    }
+/// The score's parts with their notes, ready to play.
+struct Stage<'a> {
+    score: &'a Score,
+    tempo: &'a Tempo,
+    frames: usize,
+    channels: Vec<Channel<'a>>,
+}
 
-    let frames = (score.duration * rate).round() as usize;
-    let start = |note: &Note| ((note.time * rate).round() as usize).min(frames);
-    let work: f64 = channels
-        .iter()
-        .flat_map(|channel| {
-            channel
-                .notes
-                .iter()
-                .map(move |note| (channel.instrument, note))
-        })
-        .map(|(instrument, note)| {
-            let length = instrument.frames(note.duration).min(frames - start(note));
-            (length * instrument.waves()) as f64 / rate
-        })
-        .sum();
-    if work > MAX_WORK {
-        return Err(ScoreError::score(
-            "The score is too heavy to play.",
-            "Use shorter releases, fewer partials or fewer notes.",
-        ));
-    }
+type Instruments<'a> = BTreeMap<&'a str, Instrument>;
 
-    let mut left = vec![0.0f64; frames];
-    let mut right = vec![0.0f64; frames];
-    let mut own = vec![0.0f64; frames];
-    let mut sound = Vec::new();
-    let mut trimmed = Vec::new();
-    let mut energy = BTreeMap::new();
-    for channel in &channels {
-        let instrument = channel.instrument;
-        let mut cut = false;
-        own.fill(0.0);
-        for (index, note) in channel.notes.iter().enumerate() {
-            let from = start(note);
-            let wanted = from + instrument.frames(note.duration);
-            let end = wanted.min(frames);
-            let voice = Voice {
-                freq: 440.0 * libm::pow(2.0, f64::from(note.pitch - 69) / 12.0),
-                velocity: note.velocity,
-                gate: note.duration,
-                time: note.time,
-                tempo,
+fn instruments(score: &Score) -> Result<Instruments<'_>, ScoreError> {
+    let sounds = score.sounds.iter();
+    sounds
+        .map(|(name, sound)| Ok((name.as_str(), Instrument::new(name, sound)?)))
+        .collect()
+}
+
+impl<'a> Stage<'a> {
+    fn new(
+        score: &'a Score,
+        tempo: &'a Tempo,
+        notes: &'a [Note],
+        instruments: &'a Instruments,
+    ) -> Result<Self, ScoreError> {
+        let mut channels = Vec::with_capacity(score.parts.len());
+        for part in &score.parts {
+            let Some(instrument) = instruments.get(part.sound.as_str()) else {
+                let message = format!("The part {:?} uses a sound that does not exist.", part.id);
+                return Err(ScoreError::score(message, "Add it to sounds."));
             };
+            let own = notes.iter().filter(|note| note.part == part.id).collect();
+            channels.push(Channel::new(part, instrument, own));
+        }
+        let frames = (score.duration * SAMPLE_RATE as f64).round() as usize;
+        let stage = Self {
+            score,
+            tempo,
+            frames,
+            channels,
+        };
+        stage.check_work()?;
+        Ok(stage)
+    }
+
+    fn start(&self, note: &Note) -> usize {
+        ((note.time * SAMPLE_RATE as f64).round() as usize).min(self.frames)
+    }
+
+    fn check_work(&self) -> Result<(), ScoreError> {
+        let work: f64 = self
+            .channels
+            .iter()
+            .flat_map(|channel| {
+                channel
+                    .notes
+                    .iter()
+                    .map(move |note| (channel.instrument, note))
+            })
+            .map(|(instrument, note)| {
+                let length = instrument
+                    .frames(note.duration)
+                    .min(self.frames - self.start(note));
+                (length * instrument.waves()) as f64 / SAMPLE_RATE as f64
+            })
+            .sum();
+        if work > MAX_WORK {
+            return Err(ScoreError::score(
+                "The score is too heavy to play.",
+                "Use shorter releases, fewer partials or fewer notes.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Adds one part to `own`, before its volume and position. Returns whether a note that could
+    /// still be heard was cut off by the end of the track.
+    fn play(&self, channel: &Channel, own: &mut [f64]) -> Result<bool, ScoreError> {
+        let instrument = channel.instrument;
+        let mut sound = Vec::new();
+        let mut cut = false;
+        for note in &channel.notes {
+            let from = self.start(note);
+            let wanted = from + instrument.frames(note.duration);
+            let end = wanted.min(self.frames);
             // Each note gets its own noise.
-            let mut random = Random::new(score.seed, &format!("{}/noise/{index}", note.part));
+            let mut random =
+                (channel.part).random(self.score.seed, &format!("noise/{}", note.index));
             sound.clear();
             sound.resize(end - from, 0.0);
+            let voice = voice(note, self.tempo);
             instrument.play(&voice, note.velocity * LEVEL, &mut random, &mut sound)?;
             if wanted > end {
-                let level = instrument.level((end - from) as f64 / rate, note.duration);
-                cut |= level > AUDIBLE && channel.left + channel.right > 0.0;
+                let length = (end - from) as f64 / SAMPLE_RATE as f64;
+                cut |= instrument.level(length, note.duration) > AUDIBLE;
                 fade_out(&mut sound);
             }
             for (out, value) in own[from..end].iter_mut().zip(&sound) {
                 *out += value;
             }
         }
-        if cut {
-            trimmed.push(channel.id.to_string());
+        Ok(cut)
+    }
+}
+
+fn voice<'a>(note: &Note, tempo: &'a Tempo) -> Voice<'a> {
+    Voice {
+        freq: 440.0 * libm::pow(2.0, f64::from(note.pitch - 69) / 12.0),
+        velocity: note.velocity,
+        gate: note.duration,
+        time: note.time,
+        tempo,
+    }
+}
+
+/// Finds what would stop the score from playing, without making any sound. A formula can still
+/// fail later, while a note plays.
+pub fn check(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<(), ScoreError> {
+    Stage::new(score, tempo, notes, &instruments(score)?).map(|_| ())
+}
+
+/// Plays one part alone, in mono, before its volume and position.
+pub fn render_part(
+    score: &Score,
+    tempo: &Tempo,
+    notes: &[Note],
+    id: &str,
+) -> Result<Vec<f32>, ScoreError> {
+    let instruments = instruments(score)?;
+    let stage = Stage::new(score, tempo, notes, &instruments)?;
+    let Some(channel) = stage.channels.iter().find(|channel| channel.part.id == id) else {
+        let message = format!("The part {id:?} does not exist.");
+        return Err(ScoreError::score(message, "Use the id of a part."));
+    };
+    let mut own = vec![0.0f64; stage.frames];
+    stage.play(channel, &mut own)?;
+    Ok(own.into_iter().map(|v| v as f32).collect())
+}
+
+/// Plays one note until its release ends, in mono.
+pub fn render_note(
+    score: &Score,
+    tempo: &Tempo,
+    sound: &str,
+    note: &Note,
+) -> Result<Vec<f32>, ScoreError> {
+    let Some(found) = score.sounds.get(sound) else {
+        let message = format!("The sound {sound:?} does not exist.");
+        return Err(ScoreError::score(message, "Use the name of a sound."));
+    };
+    let instrument = Instrument::new(sound, found)?;
+    let mut out = vec![0.0f64; instrument.frames(note.duration)];
+    let mut random = Random::new(score.seed, &format!("{sound}/try"));
+    instrument.play(
+        &voice(note, tempo),
+        note.velocity * LEVEL,
+        &mut random,
+        &mut out,
+    )?;
+    Ok(out.into_iter().map(|v| v as f32).collect())
+}
+
+/// Plays the notes into stereo audio of exactly the score's length.
+pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, ScoreError> {
+    let instruments = instruments(score)?;
+    let stage = Stage::new(score, tempo, notes, &instruments)?;
+    let frames = stage.frames;
+    let mut left = vec![0.0f64; frames];
+    let mut right = vec![0.0f64; frames];
+    let mut own = vec![0.0f64; frames];
+    let mut trimmed = Vec::new();
+    let mut energy = BTreeMap::new();
+    for channel in &stage.channels {
+        own.fill(0.0);
+        let heard = channel.left + channel.right > 0.0;
+        if stage.play(channel, &mut own)? && heard {
+            trimmed.push(channel.part.id.clone());
         }
         for (i, value) in own.iter().enumerate() {
             left[i] += value * channel.left;
             right[i] += value * channel.right;
         }
         let power = |i: usize| own[i] * own[i];
-        let level = if channel.left + channel.right > 0.0 {
+        let level = if heard {
             strength(frames, power)
         } else {
             strength(frames, |_| 0.0)
         };
-        energy.insert(channel.id.to_string(), level);
+        energy.insert(channel.part.id.clone(), level);
     }
     let energy = Energy {
         rate: ENERGY_RATE,
@@ -152,7 +252,7 @@ pub fn render(score: &Score, tempo: &Tempo, notes: &[Note]) -> Result<Audio, Sco
 
 /// One part's place in the mix.
 struct Channel<'a> {
-    id: &'a str,
+    part: &'a Part,
     instrument: &'a Instrument,
     notes: Vec<&'a Note>,
     left: f64,
@@ -163,12 +263,13 @@ impl<'a> Channel<'a> {
     /// Equal-power panning: a part keeps its loudness wherever it is, and the middle changes nothing.
     fn new(part: &'a Part, instrument: &'a Instrument, notes: Vec<&'a Note>) -> Self {
         let angle = (part.pan + 1.0) * FRAC_PI_4;
+        let gain = if part.mute { 0.0 } else { part.gain };
         Self {
-            id: &part.id,
+            part,
             instrument,
             notes,
-            left: part.gain * SQRT_2 * libm::cos(angle).max(0.0),
-            right: part.gain * SQRT_2 * libm::sin(angle).max(0.0),
+            left: gain * SQRT_2 * libm::cos(angle).max(0.0),
+            right: gain * SQRT_2 * libm::sin(angle).max(0.0),
         }
     }
 }

@@ -1,3 +1,4 @@
+use crate::random::Random;
 use crate::sound::Sound;
 use crate::ScoreError;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ pub const MAX_SECONDS: f64 = 60.0;
 pub const MAX_NOTES: usize = 100_000;
 const MAX_PARTS: usize = 32;
 const MAX_BEAT: f64 = 1000.0;
+const MAX_BLOCKS: usize = 64;
 
 /// A score as the TypeScript reader sends it: checked, with every default filled in.
 #[derive(Debug, Deserialize)]
@@ -83,8 +85,16 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Deserialize)]
+/// One stretch of beats where a part plays.
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Block {
+    pub from: f64,
+    pub to: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Part {
     pub id: String,
     pub sound: String,
@@ -96,6 +106,32 @@ pub struct Part {
     pub gain: f64,
     /// From -1, left, to 1, right.
     pub pan: f64,
+    /// Replaces the score's seed for this part.
+    pub seed: Option<u32>,
+    /// Replaces the id in the random numbers, so a renamed part or a copy keeps its music.
+    pub seed_name: Option<String>,
+    #[serde(default)]
+    pub mute: bool,
+    /// When there are any, the part plays only here, and starts its rules again in each one.
+    #[serde(default)]
+    pub blocks: Vec<Block>,
+}
+
+impl Part {
+    /// The part's own random numbers for one purpose, such as its melody.
+    pub fn random(&self, seed: u32, purpose: &str) -> Random {
+        let name = self.seed_name.as_ref().unwrap_or(&self.id);
+        Random::new(self.seed.unwrap_or(seed), &format!("{name}/{purpose}"))
+    }
+
+    /// Where the part starts and stops in a track with `last` beats.
+    pub fn spans(&self, last: f64) -> Vec<(f64, f64)> {
+        if self.blocks.is_empty() {
+            return vec![(self.from, self.to.map_or(last, |to| to.min(last)))];
+        }
+        let blocks = self.blocks.iter();
+        blocks.map(|b| (b.from, b.to.min(last))).collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,6 +198,9 @@ pub struct Note {
     /// MIDI note number; 69 is A4, 440 Hz.
     pub pitch: i32,
     pub velocity: f64,
+    /// Its place in the block, which chooses its noise.
+    #[serde(skip)]
+    pub index: usize,
 }
 
 impl Score {
@@ -203,6 +242,20 @@ impl Score {
             within(at("from"), part.from, 0.0, MAX_BEAT)?;
             if part.to.is_some_and(|to| to.is_nan() || to <= part.from) {
                 return fail(at("to") + " must be after from");
+            }
+            within(
+                at("blocks"),
+                part.blocks.len() as f64,
+                0.0,
+                MAX_BLOCKS as f64,
+            )?;
+            let mut free = 0.0;
+            for block in &part.blocks {
+                // Written so that a value that is not a number fails too.
+                if !(block.from >= free && block.to > block.from && block.to <= MAX_BEAT) {
+                    return fail(at("blocks") + " must be in order, without overlaps");
+                }
+                free = block.to;
             }
             within(at("rhythm.step"), rhythm.step, 0.0625, 16.0)?;
             within(at("rhythm.gate"), rhythm.gate, 0.05, 1.0)?;

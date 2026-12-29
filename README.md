@@ -12,8 +12,8 @@ Score runs through the `flipbook` command and needs Node.js 22 or newer:
 
 ```sh
 npm install -g flipbook-md @flipbook-md/score
-flipbook score check examples/first.score.yml
-flipbook score export examples/track.score.yml     # writes to examples/build/
+flipbook score new my-song                         # a short song that already plays
+flipbook score export my-song                      # writes to my-song/build/
 ```
 
 A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhythm rule with a melody rule:
@@ -32,6 +32,8 @@ A score has a seed, a length, a scale and up to 32 parts. Each part joins a rhyt
 
 The same seed always gives the same notes. Another seed gives other notes in the same scale. See the [example](examples/first.score.yml).
 
+A part can have its own `seed`, which changes only that part. Its random notes also depend on its `id`. Before you rename a part, add its old `id` as `seedName`, and the music stays the same. A copy with the same `seedName` plays the same notes.
+
 Each part can have its own sound, built from waves, springs or noise. See [sounds](docs/sounds.md).
 
 ### Arrange a track
@@ -40,6 +42,8 @@ Beats follow the tempo, so every part stays together. [examples/track.score.yml]
 
 - **Sections:** `from` and `to` say when a part starts and stops. A part without `to` plays until the track ends.
 - **Mix:** `gain` is the volume, where 1 changes nothing. `pan` goes from -1, left, to 1, right.
+- **Blocks:** `blocks: [{ from: 0, to: 16 }, { from: 24, to: 40 }]` lets a part rest and come back. Its rhythm and melody start again in every block, so it returns with the same phrase. Use it instead of `from` and `to`.
+- **Mute:** `mute: true` leaves a part out of all three exported files. A warning names it.
 - **Tempo:** a list such as `[{ beat: 0, bpm: 100 }, { beat: 16, bpm: 124, curve: linear }]`. `linear` changes gradually from the tempo before it; `step`, the default, jumps.
 
 Notes that still sound when the track ends are faded out, with a warning that names the parts.
@@ -55,6 +59,18 @@ Notes that still sound when the track ends are faded out, with a warning that na
 | `beats.json` | Beats, notes and energy in seconds, for Flipbook Motion. Its [schema](schema/beats.schema.json) is in the package |
 
 MIDI has no gradual tempo changes, so they become many small steps.
+
+### In a browser
+
+`@flipbook-md/score/browser` reads and plays scores without Node or files. It blocks while it works, so use it in a worker:
+
+```ts
+import { createEngine } from "@flipbook-md/score/browser";
+
+const engine = await createEngine(wasm); // the content of @flipbook-md/score/engine.wasm
+const { score, issues } = engine.parse(text);
+if (score) engine.renderPart(score, "lead"); // mono samples, before volume and position
+```
 
 ## Develop
 
