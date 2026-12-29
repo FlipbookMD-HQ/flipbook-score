@@ -1,8 +1,9 @@
 //! The WebAssembly boundary. The host makes a new instance for each render and then drops it, so
 //! nothing here is freed: the whole memory goes away with the instance.
 
-use crate::{render, Formula, ScoreError};
-use serde::Serialize;
+use crate::{plan, render, render_note, render_part, Formula, ScoreError, Trial};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 /// What `score_render` returns: 32-bit values the host reads from memory.
 #[repr(C)]
@@ -80,4 +81,58 @@ pub unsafe extern "C" fn score_formulas(input: *const u8, length: usize) -> *con
         .map(|text| Formula::parse(text).err())
         .collect();
     Box::leak(Box::new(Output::new(0, &errors)))
+}
+
+/// Makes the notes and timing without any sound.
+///
+/// # Safety
+/// `input` must come from `score_alloc(length)`.
+#[no_mangle]
+pub unsafe extern "C" fn score_plan(input: *const u8, length: usize) -> *const Output {
+    let output = match plan(std::slice::from_raw_parts(input, length)) {
+        Ok(plan) => Output::new(
+            0,
+            &serde_json::json!({ "notes": plan.notes, "beats": plan.beats, "beatTimes": plan.beat_times }),
+        ),
+        Err(error) => Output::new(1, &error),
+    };
+    Box::leak(Box::new(output))
+}
+
+/// What to play alone: one part, or one note with a sound.
+#[derive(Deserialize)]
+struct Solo<'a> {
+    #[serde(borrow)]
+    score: &'a RawValue,
+    part: Option<String>,
+    note: Option<Trial>,
+}
+
+fn solo(json: &[u8]) -> Result<Vec<f32>, ScoreError> {
+    let invalid = |what: String| ScoreError::score(what, "Give a score and a part or a note.");
+    let request: Solo =
+        serde_json::from_slice(json).map_err(|e| invalid(format!("Cannot read this: {e}.")))?;
+    let score = request.score.get().as_bytes();
+    match (request.part, request.note) {
+        (Some(id), None) => render_part(score, &id),
+        (None, Some(note)) => render_note(score, &note),
+        _ => Err(invalid("There is nothing to play.".into())),
+    }
+}
+
+/// Plays one part or one note, in mono. The samples are in `left`.
+///
+/// # Safety
+/// `input` must come from `score_alloc(length)`.
+#[no_mangle]
+pub unsafe extern "C" fn score_solo(input: *const u8, length: usize) -> *const Output {
+    let output = match solo(std::slice::from_raw_parts(input, length)) {
+        Ok(samples) => Output {
+            length: samples.len() as u32,
+            left: leak(samples),
+            ..Output::new(0, &())
+        },
+        Err(error) => Output::new(1, &error),
+    };
+    Box::leak(Box::new(output))
 }

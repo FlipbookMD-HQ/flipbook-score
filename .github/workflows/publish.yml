@@ -1,0 +1,65 @@
+name: Publish
+
+# Publishes the version in package.json to npm. It never starts by itself:
+# run it by hand from the Actions tab, on main.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # push the v<version> tag
+  id-token: write # npm trusted publishing (OIDC)
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+
+      - name: Format and lint
+        run: npm run lint && npm run lint:engine
+
+      - name: Check types
+        run: npm run typecheck
+
+      - name: Build the engine
+        run: npm run engine
+
+      - name: Unit tests
+        run: npm run test:engine && npm test
+
+      - name: Build, pack, install and run
+        run: npm run test:package
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+      - name: Use an npm that supports trusted publishing
+        run: npm install -g npm@latest
+
+      - name: Publish
+        run: npm publish
+
+      - name: Tag the release
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          git tag "$tag"
+          git push origin "$tag"

@@ -1,17 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { type Issue, ScoreError } from "./issues.js";
-import type { Score } from "./score.js";
-
-/** Times are in seconds. */
-export interface Note {
-  part: string;
-  time: number;
-  duration: number;
-  /** MIDI note number; 69 is A4. */
-  pitch: number;
-  /** 0 to 1. */
-  velocity: number;
-}
+import { call, type Note } from "./call.js";
+import type { Issue } from "./issues.js";
+import type { Score } from "./parse.js";
 
 /** `beats.json`. Times are seconds from the first audio sample. See schema/beats.schema.json. */
 export interface TimingMap {
@@ -38,13 +28,6 @@ export interface Track {
   warnings: Issue[];
 }
 
-interface EngineExports {
-  memory: WebAssembly.Memory;
-  score_alloc(length: number): number;
-  score_render(input: number, length: number): number;
-  score_formulas(input: number, length: number): number;
-}
-
 const SAMPLE_RATE = 48_000;
 let compiled: Promise<WebAssembly.Module> | undefined;
 
@@ -54,34 +37,6 @@ export function loadEngine(): Promise<WebAssembly.Module> {
     WebAssembly.compile(bytes),
   );
   return compiled;
-}
-
-/** Calls one engine function with JSON and returns its answer, with any audio. */
-async function call(name: "score_render" | "score_formulas", input: unknown) {
-  // The engine imports nothing: it cannot reach files, the network, the clock or random numbers.
-  // Each call has its own instance, so no state is shared and its memory is freed afterwards.
-  const instance = await WebAssembly.instantiate(await loadEngine(), {});
-  const engine = instance.exports as unknown as EngineExports;
-  const json = new TextEncoder().encode(JSON.stringify(input));
-  const at = engine.score_alloc(json.length);
-  new Uint8Array(engine.memory.buffer, at, json.length).set(json);
-  const output = engine[name](at, json.length);
-
-  // Read the memory only now: the call can grow it, which replaces the buffer.
-  const { buffer } = engine.memory;
-  const [status, text, size, left, right, frames, midi, midiSize] = new Uint32Array(buffer, output, 8);
-  const answer: unknown = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, text, size)));
-  if (status !== 0) throw new ScoreError([answer as Issue]);
-  const samples = (from?: number) =>
-    from ? new Float32Array(buffer, from, frames).slice() : new Float32Array();
-  const bytes = midi ? new Uint8Array(buffer, midi, midiSize).slice() : new Uint8Array();
-  return { answer, left: samples(left), right: samples(right), midi: bytes };
-}
-
-/** Checks how formulas are written. Returns a problem, or null, for each one. */
-export async function checkFormulas(formulas: string[]) {
-  if (!formulas.length) return [];
-  return (await call("score_formulas", formulas)).answer as (Pick<Issue, "message" | "hint"> | null)[];
 }
 
 interface Answer {
@@ -102,7 +57,7 @@ const round = (seconds: number) => Math.round(seconds * 1e6) / 1e6;
 /** Turns a score into stereo audio, a timing map and MIDI. Reads and writes no project files. */
 export async function renderScore(score: Score, { signal }: { signal?: AbortSignal } = {}): Promise<Track> {
   signal?.throwIfAborted();
-  const { answer, left, right, midi } = await call("score_render", score);
+  const { answer, left, right, midi } = call(await loadEngine(), "score_render", score);
   const { notes, gain, trimmed, beats, beatTimes, energy } = answer as Answer;
   const warnings: Issue[] = [];
   if (gain < 1) {
@@ -110,9 +65,14 @@ export async function renderScore(score: Score, { signal }: { signal?: AbortSign
     const hint = "It is not distorted. For more control, lower the gain of some parts.";
     warnings.push({ code: "LEVEL_REDUCED", message, hint });
   }
+  const muted = score.parts.filter((part) => part.mute).map((part) => JSON.stringify(part.id));
+  if (muted.length) {
+    const message = `Muted, so missing from the track: ${muted.join(", ")}.`;
+    warnings.push({ code: "PART_MUTED", message, hint: 'To hear them, remove "mute" from these parts.' });
+  }
   const end = beats.toFixed(1).replace(/\.0$/, "");
-  for (const { id, from, to = 0 } of score.parts) {
-    if (Math.max(from, to) <= beats + 1e-6) continue;
+  for (const { id, from, to = 0, mute } of score.parts) {
+    if (mute || Math.max(from, to) <= beats + 1e-6) continue;
     const message = `The part ${JSON.stringify(id)} runs past the end of the track, at beat ${end}.`;
     warnings.push({
       code: "NOTES_TRIMMED",

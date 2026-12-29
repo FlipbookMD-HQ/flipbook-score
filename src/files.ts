@@ -1,10 +1,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { LineCounter, parseDocument } from "yaml";
 import { errorCode, ScoreError, type IssueCode } from "./issues.js";
 import { type FieldPath, type FieldReader, quote } from "./fields.js";
-
-const MAX_TEXT_BYTES = 1024 * 1024;
+import { MAX_TEXT_BYTES, parseYaml, type YamlFile } from "./yaml.js";
 
 export const isInside = (root: string, target: string): boolean => {
   const relative = path.relative(root, target);
@@ -49,45 +47,10 @@ export async function resolveInside(
   return null;
 }
 
-export interface YamlFile {
-  data: unknown;
-  lineOf(path: FieldPath): number | undefined;
-}
-
-/** Reads YAML as plain data. Custom tags and oversized or deeply repeated content are rejected. */
+/** Reads a YAML file as plain data. See `parseYaml`. */
 export async function readYaml(absolute: string, file: string, code: IssueCode): Promise<YamlFile> {
-  const fail = (message: string, hint: string, line?: number) =>
-    new ScoreError([{ code, message, hint, file, ...(line ? { line } : {}) }]);
-  const text = await readText(absolute, () =>
-    fail("The file is too large.", "Keep project files under 1 MB."),
-  );
-  const lines = new LineCounter();
-  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false });
-  const problem = doc.errors[0] ?? doc.warnings[0];
-  if (problem) {
-    throw fail(
-      `The YAML cannot be read: ${problem.message}`,
-      "Check this line.",
-      lines.linePos(problem.pos[0]).line,
-    );
-  }
-  let data: unknown;
-  try {
-    data = doc.toJS({ maxAliasCount: 50 });
-  } catch {
-    throw fail("The YAML repeats too much content.", "Remove some of the YAML aliases.");
-  }
-  return {
-    data,
-    lineOf(at) {
-      // A missing field has no line of its own, so use the closest part that exists.
-      for (let size = at.length; size > 0; size--) {
-        const node = doc.getIn(at.slice(0, size), true) as { range?: [number, number, number] } | undefined;
-        if (node?.range) return lines.linePos(node.range[0]).line;
-      }
-      return undefined;
-    },
-  };
+  const tooLarge = { code, message: "The file is too large.", hint: "Keep project files under 1 MB.", file };
+  return parseYaml(await readText(absolute, () => new ScoreError([tooLarge])), file, code);
 }
 
 export async function readText(
