@@ -35,6 +35,11 @@ impl Tempo {
         Self(segments)
     }
 
+    /// The lowest bpm of the track.
+    pub fn slowest(&self) -> f64 {
+        (self.0.iter()).fold(f64::MAX, |least, segment| least.min(segment.bpm))
+    }
+
     fn find(&self, is_before: impl Fn(&Segment) -> bool) -> &Segment {
         &self.0[self.0.partition_point(is_before).max(1) - 1]
     }

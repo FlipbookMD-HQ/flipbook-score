@@ -146,7 +146,7 @@ describe("commands", () => {
     },
   );
 
-  it.each(["first", "band", "sounds/additive", "sounds/fm", "sounds/resonator", "sounds/noise"])(
+  it.each(["first", "band", "effects", "sounds/additive", "sounds/fm", "sounds/resonator", "sounds/noise"])(
     "checks the example %s, which is not too loud",
     async (name) => {
       const { code, err } = await run("check", `examples/${name}.score.yml`);
@@ -181,6 +181,18 @@ describe("commands", () => {
     expect((await renderScore({ ...base, sounds: { held }, parts: [{ ...part, to: 2 }] })).warnings).toEqual(
       [],
     );
+  });
+
+  it("tells which effects were still heard at the end", async () => {
+    const base = await score();
+    const effects = [{ kind: "echo", time: 1, feedback: 0.5, mix: 0.5 }] as const;
+    const part = { ...base.parts[0]!, effects: [...effects] };
+    const { warnings, left } = await renderScore({ ...base, parts: [part] });
+    expect(warnings.map(({ code }) => code)).toEqual(["EFFECT_TRIMMED"]);
+    expect(warnings[0]!.message).toContain('in: "lead"');
+    expect(Math.abs(left.at(-1)!)).toBeLessThan(1e-6);
+    const early = await renderScore({ ...base, duration: 20, parts: [{ ...part, to: 2 }] });
+    expect(early.warnings).toEqual([]);
   });
 
   it("finds a formula that fails while a note plays", async () => {

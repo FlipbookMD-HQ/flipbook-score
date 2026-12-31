@@ -1,3 +1,4 @@
+use crate::effects::{Effect, Kind};
 use crate::random::Random;
 use crate::sound::Sound;
 use crate::ScoreError;
@@ -10,6 +11,7 @@ const MAX_PARTS: usize = 32;
 /// The last beat of the longest track at the fastest tempo.
 const MAX_BEAT: f64 = 1500.0;
 const MAX_BLOCKS: usize = 64;
+const MAX_EFFECTS: usize = 4;
 
 /// A score as the TypeScript reader sends it: checked, with every default filled in.
 #[derive(Debug, Deserialize)]
@@ -116,6 +118,9 @@ pub struct Part {
     /// When there are any, the part plays only here, and starts its rules again in each one.
     #[serde(default)]
     pub blocks: Vec<Block>,
+    /// Applied to the part's sound in order.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 impl Part {
@@ -257,6 +262,30 @@ impl Score {
                     return fail(at("blocks") + " must be in order, without overlaps");
                 }
                 free = block.to;
+            }
+            let count = part.effects.len() as f64;
+            within(at("effects"), count, 0.0, MAX_EFFECTS as f64)?;
+            for (n, effect) in part.effects.iter().enumerate() {
+                let at = |field: &str| format!("parts[{i}].effects[{n}].{field}");
+                match effect.kind {
+                    Kind::Filter { cutoff, q, .. } => {
+                        within(at("cutoff"), cutoff, 20.0, 20_000.0)?;
+                        within(at("q"), q, 0.1, 20.0)?;
+                    }
+                    Kind::Echo {
+                        time,
+                        feedback,
+                        mix,
+                    } => {
+                        within(at("time"), time, 0.05, 4.0)?;
+                        within(at("feedback"), feedback, 0.0, 0.9)?;
+                        within(at("mix"), mix, 0.0, 1.0)?;
+                    }
+                    Kind::Reverb { size, mix } => {
+                        within(at("size"), size, 0.0, 1.0)?;
+                        within(at("mix"), mix, 0.0, 1.0)?;
+                    }
+                }
             }
             within(at("rhythm.step"), rhythm.step, 0.0625, 16.0)?;
             within(at("rhythm.gate"), rhythm.gate, 0.05, 1.0)?;

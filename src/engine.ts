@@ -46,6 +46,8 @@ interface Answer {
   gain: number;
   /** Parts with notes that still sounded at the end. */
   trimmed: string[];
+  /** Parts whose effects still sounded at the end. */
+  ringing: string[];
   /** The beat where the track ends. */
   beats: number;
   beatTimes: number[];
@@ -73,7 +75,7 @@ export async function renderScore(score: Score, { signal, onProgress }: RenderOp
     signal?.throwIfAborted();
   }
   const { answer, left, right, midi } = track.finish();
-  const { notes, gain, trimmed, beats, beatTimes, energy } = answer as Answer;
+  const { notes, gain, trimmed, ringing, beats, beatTimes, energy } = answer as Answer;
   const warnings: Issue[] = [];
   if (gain < 1) {
     const message = `The mix was ${(-20 * Math.log10(gain)).toFixed(1)} dB too loud and was turned down.`;
@@ -100,6 +102,12 @@ export async function renderScore(score: Score, { signal, onProgress }: RenderOp
     const message = `Notes still sounded when the track ended and were faded out, in: ${names}.`;
     const hint = `To let them ring, stop these parts before beat ${end} with "to", or make the duration longer.`;
     warnings.push({ code: "NOTES_TRIMMED", message, hint });
+  }
+  if (ringing.length) {
+    const names = ringing.map((id) => JSON.stringify(id)).join(", ");
+    const message = `An echo or reverb still sounded when the track ended and was faded out, in: ${names}.`;
+    const hint = `To let it ring, stop these parts earlier than beat ${end}, or make the duration longer.`;
+    warnings.push({ code: "EFFECT_TRIMMED", message, hint });
   }
   const timing: Track["timing"] = {
     version: 1,

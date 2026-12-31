@@ -76,6 +76,32 @@ export interface Block {
   to: number;
 }
 
+/** Changes the sound of a whole part. `bypass` keeps the settings, but changes nothing. */
+export type Effect = { bypass?: boolean } & (
+  | {
+      kind: "filter";
+      type: (typeof FILTERS)[number];
+      /** Hz. */
+      cutoff: number;
+      q: number;
+    }
+  | {
+      kind: "echo";
+      /** Beats until the sound comes back. */
+      time: number;
+      /** How much of an echo comes back again. */
+      feedback: number;
+      /** From 0, only the sound itself, to 1, only the echo. */
+      mix: number;
+    }
+  | {
+      kind: "reverb";
+      /** From 0, a small room, to 1, a cathedral. */
+      size: number;
+      mix: number;
+    }
+);
+
 export interface Part {
   id: string;
   /** A name in `sounds`. */
@@ -100,6 +126,8 @@ export interface Part {
    * the start of the first one and the end of the last one.
    */
   blocks?: Block[];
+  /** At most 4, applied in order. */
+  effects?: Effect[];
 }
 
 /** A checked score with every default filled in. Pitches are MIDI note numbers. */
@@ -130,7 +158,7 @@ export function parseNote(value: unknown): number | null {
 const SEED = { min: 0, max: 4_294_967_295, integer: true };
 const PART_FIELDS = [
   ...["id", "sound", "rhythm", "melody", "from", "to", "blocks", "gain", "pan", "mute"],
-  ...["seed", "seedName"],
+  ...["seed", "seedName", "effects"],
 ];
 const NOTE_HINT = "Use a note and octave, such as A2, C#4 or Bb3.";
 const RHYTHMS = { euclidean: ["pulses", "steps", "rotate"], steps: ["pattern"] } as const;
@@ -422,6 +450,7 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
     const mute = reader.boolean(item, "mute", at);
     const gain = reader.number(item, "gain", at, { min: 0, max: 4 }) ?? 1;
     const pan = reader.number(item, "pan", at, { min: -1, max: 1 }) ?? 0;
+    const effects = item.effects == null ? [] : readEffects(item, at, reader);
     const sound = reader.choice(item, "sound", at, sounds) ?? BASIC;
     const rhythm = readRhythm(item.rhythm, [...at, "rhythm"], reader);
     const melody = readMelody(item.melody, [...at, "melody"], reader);
@@ -433,9 +462,47 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
       ...(seedName === undefined ? {} : { seedName }),
       ...(mute ? { mute } : {}),
       ...(blocks.length ? { blocks } : {}),
+      ...(effects.length ? { effects } : {}),
     });
   }
   return parts;
+}
+
+const EFFECTS = {
+  filter: ["type", "cutoff", "q"],
+  echo: ["time", "feedback", "mix"],
+  reverb: ["size", "mix"],
+} as const;
+export const MAX_EFFECTS = 4;
+
+function readEffects(from: Fields, at: FieldPath, reader: FieldReader): Effect[] {
+  const values = reader.array(from, "effects", at);
+  const here = [...at, "effects"];
+  if (values.length > MAX_EFFECTS) {
+    reader.add(here, "The part has too many effects.", `Use at most ${MAX_EFFECTS} effects.`);
+    return [];
+  }
+  const share = { min: 0, max: 1 };
+  return values.flatMap((value, i): Effect[] => {
+    const place = [...here, i];
+    const found = readRule(value, place, EFFECTS, ["bypass"], reader, "kind");
+    if (!found) return [];
+    const { item, rule: kind } = found;
+    const shared = reader.boolean(item, "bypass", place) ? { bypass: true } : {};
+    if (kind === "filter") {
+      const type = reader.choice(item, "type", place, FILTERS) ?? "low";
+      const cutoff = reader.number(item, "cutoff", place, { min: 20, max: 20_000 }, true) ?? 20;
+      const q = reader.number(item, "q", place, { min: 0.1, max: 20 }) ?? 0.7;
+      return [{ kind, type, cutoff, q, ...shared }];
+    }
+    const mix = reader.number(item, "mix", place, share) ?? 0.3;
+    if (kind === "reverb") {
+      return [{ kind, size: reader.number(item, "size", place, share) ?? 0.5, mix, ...shared }];
+    }
+    const time = reader.number(item, "time", place, { min: 0.05, max: 4 }, true) ?? 1;
+    const feedback = reader.number(item, "feedback", place, { min: 0, max: 0.9 }) ?? 0.4;
+    return [{ kind, time, feedback, mix, ...shared }];
+  });
 }
 
 const MAX_SECONDS = 300;

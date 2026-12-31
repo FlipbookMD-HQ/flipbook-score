@@ -8,3 +8,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The tests make minutes of sound.
+[profile.test]
+opt-level = 2

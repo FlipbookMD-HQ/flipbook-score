@@ -2,6 +2,7 @@
 //! same notes and samples, in WebAssembly and natively.
 
 mod compose;
+mod effects;
 mod error;
 #[cfg(target_arch = "wasm32")]
 mod ffi;
@@ -32,8 +33,7 @@ pub struct Track {
     pub midi: Vec<u8>,
 }
 
-/// Reads a score from JSON and makes its notes, sorted by time.
-pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
+fn read(json: &[u8]) -> Result<Score, ScoreError> {
     let score: Score = serde_json::from_slice(json).map_err(|e| {
         ScoreError::score(
             format!("The score cannot be read: {e}."),
@@ -41,6 +41,12 @@ pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
         )
     })?;
     score.check()?;
+    Ok(score)
+}
+
+/// Reads a score from JSON and makes its notes, sorted by time.
+pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
+    let score = read(json)?;
     let notes = compose::notes(&score, &Tempo::new(&score.tempo))?;
     Ok((score, notes))
 }
@@ -106,6 +112,26 @@ pub fn render_section(
 ) -> Result<Section, ScoreError> {
     let (score, notes) = compose(json)?;
     render::render_section(&score, &Tempo::new(&score.tempo), &notes, id, range)
+}
+
+/// The latest frame from which the effects of a part can start and sound right at `start`.
+pub fn effects_start(json: &[u8], id: &str, start: usize) -> Result<usize, ScoreError> {
+    let score = read(json)?;
+    render::effects_start(&score, &Tempo::new(&score.tempo), id, start)
+}
+
+/// Adds a part's effects to a stretch of its own sound, which was played without them and starts at
+/// the frame `first`. Also returns what the next stretch needs as `memory`.
+pub fn play_effects(
+    json: &[u8],
+    id: &str,
+    first: usize,
+    samples: &[f32],
+    memory: &[u8],
+) -> Result<(Section, Vec<u8>), ScoreError> {
+    let score = read(json)?;
+    let tempo = Tempo::new(&score.tempo);
+    render::play_effects(&score, &tempo, id, first, samples, memory)
 }
 
 /// One note, to try a sound.
