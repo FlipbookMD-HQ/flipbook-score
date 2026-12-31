@@ -76,6 +76,17 @@ export interface Block {
   to: number;
 }
 
+/** A note that was written by hand. Beats count from the start of the track. */
+export interface WrittenNote {
+  beat: number;
+  /** MIDI note number. In the file, `note` has its name. */
+  pitch: number;
+  /** Beats until the key is released. */
+  length: number;
+  /** How hard it is played, from 0 to 1. */
+  strength: number;
+}
+
 /** Changes the sound of a whole part. `bypass` keeps the settings, but changes nothing. */
 export type Effect = { bypass?: boolean } & (
   | {
@@ -128,6 +139,11 @@ export interface Part {
   blocks?: Block[];
   /** At most 4, applied in order. */
   effects?: Effect[];
+  /**
+   * Hand-written notes, at most 4,000. They replace the rules and blocks, also when the list is
+   * empty. The rules stay here to return to: without any in the file, they are `NO_RULES`.
+   */
+  notes?: WrittenNote[];
 }
 
 /** A checked score with every default filled in. Pitches are MIDI note numbers. */
@@ -158,7 +174,7 @@ export function parseNote(value: unknown): number | null {
 const SEED = { min: 0, max: 4_294_967_295, integer: true };
 const PART_FIELDS = [
   ...["id", "sound", "rhythm", "melody", "from", "to", "blocks", "gain", "pan", "mute"],
-  ...["seed", "seedName", "effects"],
+  ...["seed", "seedName", "effects", "notes"],
 ];
 const NOTE_HINT = "Use a note and octave, such as A2, C#4 or Bb3.";
 const RHYTHMS = { euclidean: ["pulses", "steps", "rotate"], steps: ["pattern"] } as const;
@@ -452,8 +468,17 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
     const pan = reader.number(item, "pan", at, { min: -1, max: 1 }) ?? 0;
     const effects = item.effects == null ? [] : readEffects(item, at, reader);
     const sound = reader.choice(item, "sound", at, sounds) ?? BASIC;
-    const rhythm = readRhythm(item.rhythm, [...at, "rhythm"], reader);
-    const melody = readMelody(item.melody, [...at, "melody"], reader);
+    const notes = item.notes == null ? undefined : readNotes(item, at, reader);
+    const { rhythm, melody } = {
+      rhythm:
+        notes && item.rhythm == null
+          ? { ...NO_RULES.rhythm }
+          : readRhythm(item.rhythm, [...at, "rhythm"], reader),
+      melody:
+        notes && item.melody == null
+          ? { ...NO_RULES.melody }
+          : readMelody(item.melody, [...at, "melody"], reader),
+    };
     if (!id || !rhythm || !melody) continue;
     parts.push({
       ...{ id, sound, rhythm, melody, from, gain, pan },
@@ -463,6 +488,7 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
       ...(mute ? { mute } : {}),
       ...(blocks.length ? { blocks } : {}),
       ...(effects.length ? { effects } : {}),
+      ...(notes ? { notes } : {}),
     });
   }
   return parts;
@@ -502,6 +528,37 @@ function readEffects(from: Fields, at: FieldPath, reader: FieldReader): Effect[]
     const time = reader.number(item, "time", place, { min: 0.05, max: 4 }, true) ?? 1;
     const feedback = reader.number(item, "feedback", place, { min: 0, max: 0.9 }) ?? 0.4;
     return [{ kind, time, feedback, mix, ...shared }];
+  });
+}
+
+export const MAX_WRITTEN = 4000;
+/** The rules of a part that only has written notes. */
+export const NO_RULES = {
+  rhythm: { rule: "euclidean", pulses: 4, steps: 16, rotate: 0, step: 0.25, gate: 0.9, chance: 1 },
+  melody: { rule: "markov", octave: 0, octaves: 2, order: 1 },
+} as const satisfies Pick<Part, "rhythm" | "melody">;
+
+function readNotes(from: Fields, at: FieldPath, reader: FieldReader): WrittenNote[] {
+  const values = reader.array(from, "notes", at);
+  const here = [...at, "notes"];
+  if (values.length > MAX_WRITTEN) {
+    reader.add(here, "The part has too many notes.", `Use at most ${MAX_WRITTEN} notes.`);
+    return [];
+  }
+  return values.flatMap((value, i): WrittenNote[] => {
+    const place = [...here, i];
+    const item = reader.object(value, place, ["beat", "note", "length", "strength"]);
+    if (!item) return [];
+    const beat = reader.number(item, "beat", place, BEAT, true) ?? 0;
+    const pitch = parseNote(item.note);
+    if (pitch === null) {
+      const message =
+        item.note === undefined ? 'Missing field "note".' : `${quote(item.note)} is not a note.`;
+      reader.add([...place, "note"], message, NOTE_HINT);
+    }
+    const length = reader.number(item, "length", place, { above: 0, max: BEAT.max }, true) ?? 1;
+    const strength = reader.number(item, "strength", place, { min: 0, max: 1 }) ?? 0.8;
+    return [{ beat, pitch: pitch ?? 0, length, strength }];
   });
 }
 

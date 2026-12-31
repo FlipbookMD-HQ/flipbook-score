@@ -163,6 +163,8 @@ pub fn render_note(json: &[u8], trial: &Trial) -> Result<Vec<f32>, ScoreError> {
         pitch: trial.pitch,
         velocity: trial.velocity,
         index: 0,
+        beat: 0.0,
+        length: 0.0,
     };
     render::render_note(&score, &Tempo::new(&score.tempo), &trial.sound, &note)
 }

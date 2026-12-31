@@ -148,6 +148,19 @@ describe("the browser entry", () => {
     expect(power.map((v) => Math.round((v / most) * 1000) / 1000)).toEqual(timing.energy.parts[id]);
   });
 
+  it("plans notes that can be written down as they are", () => {
+    const score = read(yaml());
+    const written = engine.plan(score).notes.map(({ beat, length, pitch, velocity }) => ({
+      ...{ beat, length, pitch },
+      strength: velocity,
+    }));
+    const hand = { ...score, parts: [{ ...score.parts[0]!, notes: written }] };
+    expect(engine.plan(hand)).toEqual(engine.plan(score));
+    expect(engine.renderSection(hand, "lead", 0, 96_000)).toEqual(
+      engine.renderSection(score, "lead", 0, 96_000),
+    );
+  });
+
   it("plays one note", () => {
     const note = engine.renderNote(read(yaml()), "basic", { pitch: 60, velocity: 0.8, duration: 0.5 });
     expect(note.length / 48_000).toBeCloseTo(0.53);

@@ -88,7 +88,18 @@ export async function renderScore(score: Score, { signal, onProgress }: RenderOp
     warnings.push({ code: "PART_MUTED", message, hint: 'To hear them, remove "mute" from these parts.' });
   }
   const end = beats.toFixed(1).replace(/\.0$/, "");
-  for (const { id, from, to = 0, mute } of score.parts) {
+  for (const { id, from, to = 0, mute, notes } of score.parts) {
+    if (notes) {
+      const lost = notes.filter(({ beat }) => beat >= beats - 1e-9).length;
+      if (mute || !lost) continue;
+      const which = lost === 1 ? "1 note" : `${lost} notes`;
+      warnings.push({
+        code: "NOTES_TRIMMED",
+        message: `${which} of the part ${JSON.stringify(id)} ${lost === 1 ? "starts" : "start"} after the end of the track, at beat ${end}.`,
+        hint: "Make the duration longer, or remove them.",
+      });
+      continue;
+    }
     if (mute || Math.max(from, to) <= beats + 1e-6) continue;
     const message = `The part ${JSON.stringify(id)} runs past the end of the track, at beat ${end}.`;
     warnings.push({

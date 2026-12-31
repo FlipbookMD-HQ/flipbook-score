@@ -183,6 +183,15 @@ describe("commands", () => {
     );
   });
 
+  it("says how many written notes nobody hears", async () => {
+    const base = await score();
+    const note = { pitch: 60, length: 0.5, strength: 0.8 };
+    const part = { ...base.parts[0]!, notes: [0, 4, 9].map((beat) => ({ ...note, beat })) };
+    const { warnings, timing } = await renderScore({ ...base, parts: [part] });
+    expect(timing.notes).toEqual([{ part: "lead", time: 0, duration: 0.25, pitch: 60, velocity: 0.8 }]);
+    expect(warnings).toMatchObject([{ code: "NOTES_TRIMMED", message: expect.stringContaining("2 notes") }]);
+  });
+
   it("tells which effects were still heard at the end", async () => {
     const base = await score();
     const effects = [{ kind: "echo", time: 1, feedback: 0.5, mix: 0.5 }] as const;
