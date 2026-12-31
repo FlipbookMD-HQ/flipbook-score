@@ -1,3 +1,4 @@
+use crate::effects;
 use crate::random::Random;
 use crate::score::{Note, Part, Score};
 use crate::sound::{Instrument, Voice};
@@ -218,8 +219,13 @@ pub fn render_section(
             format!("Start inside the track, at a multiple of {ENERGY_STEP} samples."),
         ));
     }
-    let mut own = vec![0.0f64; end - range.start];
-    stage.play(channel, range.start, &mut own)?;
+    let effects = &channel.part.effects;
+    // Effects remember what came before, so they start earlier. The extra sound is dropped.
+    let extra = effects::reach(effects, range.start, tempo);
+    let mut own = vec![0.0f64; extra + end - range.start];
+    stage.play(channel, range.start - extra, &mut own)?;
+    effects::apply(effects, range.start - extra, tempo, &mut own);
+    own.drain(..extra);
     Ok(Section {
         peak: own.iter().fold(0.0, |max, v| v.abs().max(max)),
         power: strength(own.len(), |i| own[i] * own[i]),
@@ -293,6 +299,7 @@ impl<'a> Mixer<'a> {
         if self.stage.play(channel, 0, own)? && heard {
             self.trimmed.push(channel.part.id.clone());
         }
+        effects::apply(&channel.part.effects, 0, self.stage.tempo, own);
         for (i, value) in own.iter().enumerate() {
             self.left[i] += value * channel.left;
             self.right[i] += value * channel.right;

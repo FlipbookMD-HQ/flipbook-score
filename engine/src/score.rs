@@ -1,3 +1,4 @@
+use crate::effects::Effect;
 use crate::random::Random;
 use crate::sound::Sound;
 use crate::ScoreError;
@@ -116,6 +117,9 @@ pub struct Part {
     /// When there are any, the part plays only here, and starts its rules again in each one.
     #[serde(default)]
     pub blocks: Vec<Block>,
+    /// Applied to the part's sound in order.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 impl Part {

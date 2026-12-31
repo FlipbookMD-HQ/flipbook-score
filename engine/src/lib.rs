@@ -2,6 +2,7 @@
 //! same notes and samples, in WebAssembly and natively.
 
 mod compose;
+mod effects;
 mod error;
 #[cfg(target_arch = "wasm32")]
 mod ffi;
