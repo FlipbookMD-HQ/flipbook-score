@@ -1,6 +1,6 @@
 use crate::effects::{self, Memory};
 use crate::random::Random;
-use crate::score::{Note, Part, Score};
+use crate::score::{Note, Part, Recording, Score};
 use crate::sound::{Instrument, Voice};
 use crate::tempo::Tempo;
 use crate::ScoreError;
@@ -19,6 +19,8 @@ const LOUDEST: f64 = 0.98;
 const LAST_FADE: f64 = 0.3;
 /// Quieter notes can be cut off without anybody hearing it: 40 dB below full level.
 const AUDIBLE: f64 = 0.01;
+/// Samples that a recording takes to fade at an end that was cut: 5 ms.
+const CUT_FADE: usize = SAMPLE_RATE / 200;
 /// Samples that one energy value describes.
 const ENERGY_STEP: usize = SAMPLE_RATE / ENERGY_RATE;
 /// Sine waves times seconds, for each minute of a track. This takes about 20 seconds to play.
@@ -133,7 +135,17 @@ impl<'a> Stage<'a> {
     /// Adds a stretch of one part to `own`, which starts at the frame `first`, before its volume and
     /// position. Every sample is the same as when the whole part is played. Returns whether a note
     /// that could still be heard was cut off by the end of the track.
-    fn play(&self, channel: &Channel, first: usize, own: &mut [f64]) -> Result<bool, ScoreError> {
+    fn play(
+        &self,
+        channel: &Channel,
+        first: usize,
+        audio: &[f32],
+        own: &mut [f64],
+    ) -> Result<bool, ScoreError> {
+        if let Some(recording) = &channel.part.audio {
+            self.play_recording(recording, first, audio, own)?;
+            return Ok(false);
+        }
         let last = first + own.len();
         let instrument = channel.instrument;
         let mut sound = Vec::new();
@@ -174,6 +186,89 @@ impl<'a> Stage<'a> {
     }
 }
 
+/// The samples of its file that a recording needs for the frames `range` of the track, and the frame
+/// where it starts.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct AudioRange {
+    pub from: usize,
+    pub to: usize,
+    pub start: usize,
+}
+
+fn at_rate(seconds: f64) -> usize {
+    (seconds * SAMPLE_RATE as f64).round() as usize
+}
+
+impl Recording {
+    fn range(&self, tempo: &Tempo, first: usize, last: usize) -> AudioRange {
+        let start = at_rate(tempo.time(self.at));
+        let begin = at_rate(self.from);
+        let end = self.to.map_or(usize::MAX, at_rate);
+        let place = |frame: usize| (begin + frame.saturating_sub(start)).min(end);
+        AudioRange {
+            from: place(first),
+            to: if last > start { place(last) } else { begin },
+            start,
+        }
+    }
+}
+
+impl Stage<'_> {
+    /// `audio` is what `Recording::range` names, or as much of it as the file has.
+    fn play_recording(
+        &self,
+        recording: &Recording,
+        first: usize,
+        audio: &[f32],
+        own: &mut [f64],
+    ) -> Result<(), ScoreError> {
+        let range = recording.range(self.tempo, first, first + own.len());
+        if audio.len() > range.to.saturating_sub(range.from) {
+            return Err(ScoreError::score(
+                "The recording has more samples than the section needs.",
+                "Give only the samples of its range.",
+            ));
+        }
+        let begin = at_rate(recording.from);
+        let offset = range.start.saturating_sub(first);
+        // An end that was cut in the middle of a wave would click.
+        let cut = |from_edge: usize| (from_edge as f64 / CUT_FADE as f64).min(1.0);
+        for (i, (out, value)) in own.iter_mut().skip(offset).zip(audio).enumerate() {
+            let place = range.from + i;
+            let mut gain = 1.0;
+            if recording.from > 0.0 {
+                gain *= cut(place - begin);
+            }
+            if let Some(to) = recording.to {
+                gain *= cut(at_rate(to) - 1 - place);
+            }
+            *out = if value.is_finite() {
+                f64::from(*value) * gain
+            } else {
+                0.0
+            };
+        }
+        effects::fade_end(first, self.frames, own);
+        Ok(())
+    }
+}
+
+/// The samples of its recording that a stretch of a part needs, with those that its effects need.
+pub fn audio_range(
+    score: &Score,
+    tempo: &Tempo,
+    id: &str,
+    range: std::ops::Range<usize>,
+) -> Result<AudioRange, ScoreError> {
+    let part = part(score, id)?;
+    let Some(recording) = &part.audio else {
+        let message = format!("The part {id:?} has no recording.");
+        return Err(ScoreError::score(message, "Use a part with audio."));
+    };
+    let first = range.start - effects::reach(&part.effects, range.start, tempo);
+    Ok(recording.range(tempo, first, range.end.min(frames(score))))
+}
+
 fn voice<'a>(note: &Note, tempo: &'a Tempo) -> Voice<'a> {
     Voice {
         freq: 440.0 * libm::pow(2.0, f64::from(note.pitch - 69) / 12.0),
@@ -207,6 +302,7 @@ pub fn render_section(
     notes: &[Note],
     id: &str,
     range: std::ops::Range<usize>,
+    audio: &[f32],
 ) -> Result<Section, ScoreError> {
     let instruments = instruments(score)?;
     let stage = Stage::new(score, tempo, notes, &instruments)?;
@@ -226,7 +322,7 @@ pub fn render_section(
     let extra = effects::reach(effects, range.start, tempo);
     let first = range.start - extra;
     let mut own = vec![0.0f64; end - first];
-    stage.play(channel, first, &mut own)?;
+    stage.play(channel, first, audio, &mut own)?;
     if effects::is_active(effects) {
         effects::apply(effects, &mut Memory::default(), first, tempo, &mut own);
         effects::fade_end(first, stage.frames, &mut own);
@@ -295,7 +391,7 @@ fn part<'a>(score: &'a Score, id: &str) -> Result<&'a Part, ScoreError> {
 }
 
 fn frames(score: &Score) -> usize {
-    (score.duration * SAMPLE_RATE as f64).round() as usize
+    at_rate(score.duration)
 }
 
 /// Plays one note until its release ends, in mono.
@@ -354,8 +450,9 @@ impl<'a> Mixer<'a> {
         })
     }
 
-    /// Adds the next part. Returns false when there is none left.
-    pub fn step(&mut self) -> Result<bool, ScoreError> {
+    /// Adds the next part. Returns false when there is none left. `audio` is what the part needs of its
+    /// recording.
+    pub fn step(&mut self, audio: &[f32]) -> Result<bool, ScoreError> {
         let Some(channel) = self.stage.channels.get(self.next) else {
             return Ok(false);
         };
@@ -363,7 +460,7 @@ impl<'a> Mixer<'a> {
         self.own.fill(0.0);
         let own = &mut self.own;
         let heard = channel.left + channel.right > 0.0;
-        if self.stage.play(channel, 0, own)? && heard {
+        if self.stage.play(channel, 0, audio, own)? && heard {
             self.trimmed.push(channel.part.id.clone());
         }
         let effects = &channel.part.effects;

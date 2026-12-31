@@ -109,6 +109,16 @@ pub struct Written {
     pub strength: f64,
 }
 
+/// A recording that plays instead of notes. The host reads the file.
+#[derive(Debug, Deserialize)]
+pub struct Recording {
+    /// The beat where it starts.
+    pub at: f64,
+    /// The piece of the file that plays, in seconds.
+    pub from: f64,
+    pub to: Option<f64>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Part {
@@ -137,6 +147,8 @@ pub struct Part {
     /// Replaces the rules and blocks, also when there are none.
     #[serde(default)]
     pub notes: Option<Vec<Written>>,
+    #[serde(default)]
+    pub audio: Option<Recording>,
 }
 
 impl Part {
@@ -306,6 +318,16 @@ impl Score {
                         within(at("size"), size, 0.0, 1.0)?;
                         within(at("mix"), mix, 0.0, 1.0)?;
                     }
+                }
+            }
+            if let Some(audio) = &part.audio {
+                within(at("audio.at"), audio.at, 0.0, MAX_BEAT)?;
+                within(at("audio.from"), audio.from, 0.0, MAX_SECONDS)?;
+                if audio
+                    .to
+                    .is_some_and(|to| !(to > audio.from && to <= MAX_SECONDS))
+                {
+                    return fail(at("audio.to") + " must be after from");
                 }
             }
             let written = part.notes.as_deref().unwrap_or_default();
