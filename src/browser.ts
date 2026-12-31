@@ -1,9 +1,17 @@
 // Reads and plays scores in a browser. Nothing here, or in what it imports, may use Node.
-import { call, callEffects, checkFormulas, type Note } from "./call.js";
+import {
+  type AudioRange,
+  audioRange,
+  call,
+  callEffects,
+  callSolo,
+  checkFormulas,
+  type Note,
+} from "./call.js";
 import { type Issue, ScoreError } from "./issues.js";
 import { readScore, type Score } from "./parse.js";
 
-export type { Note } from "./call.js";
+export type { AudioRange, Note } from "./call.js";
 export type { Issue, IssueCode } from "./issues.js";
 export {
   type Block,
@@ -13,15 +21,29 @@ export {
   type Melody,
   type Mode,
   MAX_EFFECTS,
+  MAX_WRITTEN,
+  NO_RULES,
   MODES,
   parseNote,
   type Part,
+  type PartAudio,
   type Rhythm,
   type Score,
   type Sound,
   type TempoPoint,
   type Value,
+  type WrittenNote,
 } from "./parse.js";
+
+export {
+  inspectWav,
+  MAX_AUDIO_BYTES,
+  MAX_AUDIO_SECONDS,
+  readWav,
+  type Recording,
+  type WavInspection,
+  type WavLayout,
+} from "./wav.js";
 
 /** Samples per second of everything the engine plays. */
 export const SAMPLE_RATE = 48_000;
@@ -29,8 +51,15 @@ export const SAMPLE_RATE = 48_000;
 /** Either a score, or everything that is wrong with it. */
 export type Parsed = { score: Score; issues: [] } | { score: null; issues: Issue[] };
 
+/** A note with its place in beats, so that it can be written down as it is. */
+export interface PlannedNote extends Note {
+  beat: number;
+  /** Beats until the key is released, also when the track ends before that. */
+  length: number;
+}
+
 export interface Plan {
-  notes: Note[];
+  notes: PlannedNote[];
   /** Seconds of every whole beat. */
   beatTimes: number[];
   /** The beat where the track ends. */
@@ -70,9 +99,12 @@ export interface Engine {
    * not the track's, and has the same samples as the whole part. With effects it takes longer, and is
    * the same within -90 dB. `from` must be a multiple of
    * `SECTION_STEP`. Throws `ScoreError` when, for example, a formula divides by zero while a note
-   * plays.
+   * plays. A part with a recording needs `audio`: the samples that `audioRange` names, or as many of
+   * them as the file has.
    */
-  renderSection(score: Score, id: string, from: number, to: number): Section;
+  renderSection(score: Score, id: string, from: number, to: number, audio?: Float32Array): Section;
+  /** The samples of its recording that a section of a part needs. */
+  audioRange(score: Score, id: string, from: number, to: number): AudioRange;
   /**
    * The latest sample from which a part's effects can start and still sound right at `from`. It is
    * `from` itself for a part without effects.
@@ -121,23 +153,26 @@ export async function createEngine(wasm: BufferSource): Promise<Engine> {
     parse: (text, file = "score") => parse(text, file, (formulas) => checkFormulas(module, formulas)),
     plan(score) {
       const answer = call(module, "score_plan", score).answer as {
-        notes: Note[];
+        notes: PlannedNote[];
         beats: number;
         beatTimes: number[];
       };
       return { notes: answer.notes, beatTimes: answer.beatTimes, endBeat: answer.beats };
     },
-    renderSection(score, part, from, to) {
-      const { answer, left } = call(module, "score_solo", { score, part, section: [from, to] });
+    renderSection(score, part, from, to, audio) {
+      if (!audio && score.parts.some(({ id, audio }) => id === part && audio))
+        throw new TypeError("A part with a recording needs its samples.");
+      const { answer, left } = callSolo(module, { score, part, section: [from, to] }, audio);
       return { samples: left, ...(answer as Pick<Section, "peak" | "power">) };
     },
+    audioRange: (score, part, from, to) => audioRange(module, { score, part, section: [from, to] }),
     effectsStart: (score, part, from) =>
       call(module, "score_effects_start", { score, part, from }).answer as number,
     renderEffects(score, part, from, samples, memory = new Uint8Array()) {
       const { answer, left, midi } = callEffects(module, { score, part, from }, samples, memory);
       return { samples: left, memory: midi, ...(answer as Pick<Section, "peak" | "power">) };
     },
-    renderNote: (score, sound, note) => call(module, "score_solo", { score, note: { sound, ...note } }).left,
+    renderNote: (score, sound, note) => callSolo(module, { score, note: { sound, ...note } }).left,
   };
 }
 

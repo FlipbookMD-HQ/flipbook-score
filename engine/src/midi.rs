@@ -99,13 +99,24 @@ pub fn write(score: &Score, tempo: &Tempo, notes: &[Note]) -> Vec<u8> {
         // Channel 10, number 9 here, only plays drum kits.
         let channel = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][i % 15];
         let mut events = vec![(0, meta(0x03, part.id.as_bytes()))];
-        // A part plays one note at a time, so its notes are already in order.
-        for note in notes.iter().filter(|note| note.part == part.id) {
+        let own: Vec<&Note> = notes.iter().filter(|note| note.part == part.id).collect();
+        for (n, note) in own.iter().enumerate() {
             let on = tick(tempo.beat(note.time));
-            let off = tick(tempo.beat(note.time + note.duration)).max(on + 1);
+            let mut off = tick(tempo.beat(note.time + note.duration)).max(on + 1);
+            if part.notes.is_some() {
+                // MIDI cannot tell two notes with the same pitch apart, so the next one ends this one.
+                let later = own[n + 1..].iter().filter(|next| next.pitch == note.pitch);
+                let next = later.map(|next| tick(tempo.beat(next.time)));
+                off = next.take(1).fold(off, u32::min).max(on + 1);
+            }
             let velocity = (note.velocity * 127.0).round().clamp(1.0, 127.0) as u8;
             events.push((on, vec![0x90 | channel, note.pitch as u8, velocity]));
             events.push((off, vec![0x80 | channel, note.pitch as u8, 0]));
+        }
+        // Rules play one note at a time, so theirs are already in order. Written notes can overlap.
+        // A note that ends goes before one that starts at the same moment.
+        if part.notes.is_some() {
+            events[1..].sort_by_key(|(at, event)| (*at, event[0] & 0x10));
         }
         push_track(&mut file, &events, end);
     }

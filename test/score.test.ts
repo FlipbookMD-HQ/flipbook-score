@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadScore, ScoreError } from "../src/index.js";
-import { parseNote } from "../src/parse.js";
+import { NO_RULES, parseNote } from "../src/parse.js";
 import { folder, yaml } from "./helpers.js";
 
 const load = async (text: string) =>
@@ -179,6 +179,39 @@ describe("score files", () => {
     ["from", "from: 0\n    blocks: [{ from: 0, to: 4 }]", "remove the blocks"],
     ["to", "to: 4\n    blocks: [{ from: 0, to: 4 }]", "remove the blocks"],
   ])("explains a wrong %s in %j", async (field, lines, hint) => {
+    const found = await issues(`${yaml()}    ${lines}\n`);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ path: `parts[0].${field}`, hint: expect.stringContaining(hint) });
+  });
+
+  it("reads written notes, with or without rules to return to", async () => {
+    const notes =
+      "notes: [{ beat: 0, note: A4, length: 0.5 }, { beat: 1.5, note: Bb3, length: 1, strength: 0.6 }]";
+    const wanted = [
+      { beat: 0, pitch: 69, length: 0.5, strength: 0.8 },
+      { beat: 1.5, pitch: 58, length: 1, strength: 0.6 },
+    ];
+    const { score } = await load(`${yaml()}    ${notes}\n`);
+    expect(score.parts[0]!.notes).toEqual(wanted);
+    expect(score.parts[0]!.rhythm).toMatchObject({ pulses: 5 });
+    const alone = yaml().replace(/ {4}rhythm[^]*$/, `    ${notes}\n`);
+    expect((await load(alone)).score.parts[0]).toMatchObject({ notes: wanted, ...NO_RULES });
+    expect((await load(`${yaml()}    notes: []\n`)).score.parts[0]!.notes).toEqual([]);
+    expect((await load(yaml())).score.parts[0]).not.toHaveProperty("notes");
+  });
+
+  it.each([
+    ["notes", "notes: 4", "dash"],
+    ["notes", `notes: [${"{ beat: 0, note: A4, length: 1 }, ".repeat(4001)}]`, "at most 4000"],
+    ["notes[0].beat", "notes: [{ note: A4, length: 1 }]", "0"],
+    ["notes[0].beat", "notes: [{ beat: -1, note: A4, length: 1 }]", "0"],
+    ["notes[0].note", "notes: [{ beat: 0, length: 1 }]", "octave"],
+    ["notes[0].note", "notes: [{ beat: 0, note: H4, length: 1 }]", "octave"],
+    ["notes[0].length", "notes: [{ beat: 0, note: A4 }]", "more than 0"],
+    ["notes[0].length", "notes: [{ beat: 0, note: A4, length: 0 }]", "more than 0"],
+    ["notes[0].strength", "notes: [{ beat: 0, note: A4, length: 1, strength: 2 }]", "1"],
+    ["notes[0].pitch", "notes: [{ beat: 0, note: A4, length: 1, pitch: 3 }]", ""],
+  ])("explains wrong written %s in %.60j", async (field, lines, hint) => {
     const found = await issues(`${yaml()}    ${lines}\n`);
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ path: `parts[0].${field}`, hint: expect.stringContaining(hint) });

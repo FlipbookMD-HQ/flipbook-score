@@ -1,6 +1,6 @@
 use flipbook_score_engine::{
-    compose, plan, play_effects, render, render_note, render_section, Note, ScoreError, Section,
-    Trial, SAMPLE_RATE,
+    audio_range, compose, plan, play_effects, render, render_note, render_section,
+    render_section_with, render_with, Note, ScoreError, Section, Trial, SAMPLE_RATE,
 };
 
 const EVEN: &str =
@@ -864,4 +864,204 @@ fn refuses_effects_outside_their_limits() {
         assert!(error.message.contains("memory"), "{}", error.message);
     }
     assert!(play_effects(echo.as_bytes(), "a", 95_000, &samples, &[]).is_err());
+}
+
+/// A part with written notes: beat, pitch, length and strength.
+fn written(id: &str, sound: &str, notes: &[(f64, i32, f64, f64)]) -> String {
+    let notes: Vec<String> = notes
+        .iter()
+        .map(|(beat, pitch, length, strength)| {
+            format!(r#"{{"beat":{beat},"pitch":{pitch},"length":{length},"strength":{strength}}}"#)
+        })
+        .collect();
+    part(id, EVEN, RULES[0]).replace("wave", sound).replace(
+        "\"gain\"",
+        &format!("\"notes\":[{}],\"gain\"", notes.join(",")),
+    )
+}
+
+#[test]
+fn written_notes_replace_the_rules_and_blocks() {
+    let own = [(3.0, 61, 1.0, 0.5), (0.5, 60, 0.25, 0.8)];
+    let json = score(1, "minor", 4.0, &written("a", "wave", &own));
+    let with_blocks = json.replace("\"gain\"", "\"blocks\":[{\"from\":0,\"to\":1}],\"gain\"");
+    assert_eq!(notes(&json), notes(&with_blocks));
+    let found: Vec<(f64, f64, i32, f64)> = notes(&json)
+        .iter()
+        .map(|n| (n.time, n.duration, n.pitch, n.velocity))
+        .collect();
+    // In the order of their time, also outside the scale.
+    assert_eq!(found, [(0.25, 0.125, 60, 0.8), (1.5, 0.5, 61, 0.5)]);
+    assert!(notes(&score(1, "minor", 4.0, &written("a", "wave", &[]))).is_empty());
+}
+
+#[test]
+fn a_rule_written_down_sounds_the_same() {
+    for sound in ["wave", "hiss"] {
+        let tempo =
+            r#"[{"beat":0,"bpm":90,"curve":"step"},{"beat":16,"bpm":150,"curve":"linear"}]"#;
+        let with_tempo =
+            |json: String| json.replace(r#"[{"beat":0,"bpm":120,"curve":"step"}]"#, tempo);
+        let rule = part("a", EVEN, RULES[0]).replace("wave", sound);
+        let rule = with_tempo(score(3, "minor", 9.0, &rule));
+        let plan = plan(rule.as_bytes()).unwrap();
+        let own: Vec<(f64, i32, f64, f64)> = (plan.notes.iter())
+            .map(|n| (n.beat, n.pitch, n.length, n.velocity))
+            .collect();
+        let hand = with_tempo(score(3, "minor", 9.0, &written("a", sound, &own)));
+        assert_eq!(whole(rule.as_bytes(), "a"), whole(hand.as_bytes(), "a"));
+        assert_eq!(
+            render(rule.as_bytes()).unwrap().midi,
+            render(hand.as_bytes()).unwrap().midi
+        );
+    }
+}
+
+#[test]
+fn written_notes_stop_at_the_end_of_the_track() {
+    // Two seconds are four beats.
+    let own = [
+        (3.0, 60, 100.0, 0.8),
+        (4.0, 61, 1.0, 0.8),
+        (90.0, 62, 1.0, 0.8),
+    ];
+    let json = score(1, "minor", 2.0, &written("a", "wave", &own));
+    let found = notes(&json);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].time, found[0].duration), (1.5, 0.5));
+}
+
+#[test]
+fn plays_four_thousand_written_notes_and_no_more() {
+    let own = |count: usize| -> Vec<(f64, i32, f64, f64)> {
+        (0..count)
+            .map(|i| (i as f64 * 0.1, 40 + (i % 50) as i32, 0.1, 0.8))
+            .collect()
+    };
+    let json = |count| score(1, "minor", 300.0, &written("a", "wave", &own(count)));
+    assert_eq!(notes(&json(4000)).len(), 4000);
+    // A section is the same as in the whole part.
+    let all = whole(json(4000).as_bytes(), "a").unwrap();
+    let part = render_section(json(4000).as_bytes(), "a", 800_000..848_000).unwrap();
+    assert_eq!(part.samples, all[800_000..848_000]);
+    let error = compose(json(4001).as_bytes()).unwrap_err();
+    assert!(error.message.contains("notes"), "{error:?}");
+}
+
+#[test]
+fn refuses_written_notes_that_cannot_be_played() {
+    for wrong in [
+        (-1.0, 60, 1.0, 0.8),
+        (0.0, 128, 1.0, 0.8),
+        (0.0, 60, 0.0, 0.8),
+        (0.0, 60, 1.0, 1.1),
+    ] {
+        let json = score(1, "minor", 2.0, &written("a", "wave", &[wrong]));
+        assert!(compose(json.as_bytes()).is_err(), "{wrong:?}");
+    }
+}
+
+/// The notes of the last MIDI track: tick, whether it starts, and pitch.
+fn midi_notes(midi: &[u8]) -> Vec<(u32, bool, u8)> {
+    let start = midi.windows(4).rposition(|w| w == b"MTrk").unwrap() + 8;
+    let (mut at, mut tick, mut found) = (start, 0u32, Vec::new());
+    while at < midi.len() {
+        let mut delta = 0u32;
+        loop {
+            let byte = midi[at];
+            at += 1;
+            delta = delta << 7 | u32::from(byte & 0x7f);
+            if byte & 0x80 == 0 {
+                break;
+            }
+        }
+        tick += delta;
+        if midi[at] == 0xff {
+            at += 3 + usize::from(midi[at + 2]);
+        } else {
+            found.push((tick, midi[at] & 0xf0 == 0x90, midi[at + 1]));
+            at += 3;
+        }
+    }
+    found
+}
+
+#[test]
+fn overlapping_written_notes_stay_apart_in_midi() {
+    // A chord, and the same pitch again before it ended.
+    let own = [
+        (0.0, 60, 3.0, 0.8),
+        (0.0, 64, 1.0, 0.8),
+        (1.0, 60, 1.0, 0.8),
+        (2.0, 67, 1.0, 0.8),
+    ];
+    let json = score(1, "minor", 4.0, &written("a", "wave", &own));
+    let found = midi_notes(&render(json.as_bytes()).unwrap().midi);
+    assert_eq!(
+        found,
+        [
+            (0, true, 60),
+            (0, true, 64),
+            (960, false, 60),
+            (960, false, 64),
+            (960, true, 60),
+            (1920, false, 60),
+            (1920, true, 67),
+            (2880, false, 67),
+        ]
+    );
+}
+
+/// A recording of 1.5 seconds.
+fn recorded() -> Vec<f32> {
+    (0..72_000)
+        .map(|i| (f64::from(i) / 30.0).sin() as f32 * 0.6)
+        .collect()
+}
+fn recording(id: &str, audio: &str, more: &str) -> String {
+    part(id, EVEN, RULES[0]).replace("\"gain\"", &format!("\"audio\":{audio},{more}\"gain\""))
+}
+fn needed(json: &str, id: &str, range: std::ops::Range<usize>) -> Vec<f32> {
+    let all = recorded();
+    let range = audio_range(json.as_bytes(), id, range).unwrap();
+    all[range.from.min(all.len())..range.to.min(all.len())].to_vec()
+}
+
+#[test]
+fn a_recording_is_the_same_in_sections_and_in_the_track() {
+    let tempo = r#"[{"beat":0,"bpm":90,"curve":"step"},{"beat":8,"bpm":150,"curve":"linear"}]"#;
+    for audio in [
+        r#"{"src":"a.wav","at":1.3,"from":0}"#,
+        r#"{"src":"a.wav","at":0,"from":0.2,"to":0.9}"#,
+        r#"{"src":"a.wav","at":3.1,"from":0,"to":300}"#,
+    ] {
+        let json = score(1, "minor", 3.0, &recording("a", audio, ""));
+        let json = json.replace(r#"[{"beat":0,"bpm":120,"curve":"step"}]"#, tempo);
+        // The reader of a file knows `src`; the engine gets samples.
+        let json = json.replace(r#""src":"a.wav","#, "");
+        assert!(notes(&json).is_empty());
+        let track = render_with(json.as_bytes(), |id| needed(&json, id, 0..144_000)).unwrap();
+        assert!(track.audio.left.iter().any(|v| v.abs() > 0.4));
+        assert!(track.audio.left.last().unwrap().abs() < 1e-6);
+        for from in (0..144_000).step_by(8000) {
+            let range = from..from + 8000;
+            let own = needed(&json, "a", range.clone());
+            let section = render_section_with(json.as_bytes(), "a", range.clone(), &own).unwrap();
+            for (value, wanted) in section.samples.iter().zip(&track.audio.left[range]) {
+                assert!((value - wanted).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_recordings_that_cannot_be_played() {
+    for audio in [
+        r#"{"at":-1,"from":0}"#,
+        r#"{"at":0,"from":301}"#,
+        r#"{"at":0,"from":2,"to":1}"#,
+    ] {
+        let json = score(1, "minor", 3.0, &recording("a", audio, ""));
+        assert!(compose(json.as_bytes()).is_err(), "{audio}");
+    }
 }

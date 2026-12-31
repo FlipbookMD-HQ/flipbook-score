@@ -18,7 +18,7 @@ mod tempo;
 
 pub use error::ScoreError;
 pub use formula::Formula;
-pub use render::{Audio, Section, SAMPLE_RATE};
+pub use render::{Audio, AudioRange, Section, SAMPLE_RATE};
 pub use score::{Note, Score};
 
 use tempo::Tempo;
@@ -51,13 +51,21 @@ pub fn compose(json: &[u8]) -> Result<(Score, Vec<Note>), ScoreError> {
     Ok((score, notes))
 }
 
-/// Reads a score from JSON and makes its notes and sound.
+/// Reads a score without recordings from JSON, and makes its notes and sound.
 pub fn render(json: &[u8]) -> Result<Track, ScoreError> {
+    render_with(json, |_| Vec::new())
+}
+
+/// The same, also with recordings. `audio` gives what a part needs of its recording.
+pub fn render_with(json: &[u8], audio: impl Fn(&str) -> Vec<f32>) -> Result<Track, ScoreError> {
     let (score, notes) = compose(json)?;
     let tempo = Tempo::new(&score.tempo);
     let instruments = render::instruments(&score)?;
     let mut mixer = render::Mixer::new(&score, &tempo, &notes, &instruments)?;
-    while mixer.step()? {}
+    for part in &score.parts {
+        let audio = part.audio.as_ref().map(|_| audio(&part.id));
+        mixer.step(&audio.unwrap_or_default())?;
+    }
     let audio = mixer.finish();
     Ok(track(&score, &tempo, notes, audio))
 }
@@ -110,8 +118,29 @@ pub fn render_section(
     id: &str,
     range: std::ops::Range<usize>,
 ) -> Result<Section, ScoreError> {
+    render_section_with(json, id, range, &[])
+}
+
+/// The same for a part with a recording. `audio` has the samples that `audio_range` names.
+pub fn render_section_with(
+    json: &[u8],
+    id: &str,
+    range: std::ops::Range<usize>,
+    audio: &[f32],
+) -> Result<Section, ScoreError> {
     let (score, notes) = compose(json)?;
-    render::render_section(&score, &Tempo::new(&score.tempo), &notes, id, range)
+    let tempo = Tempo::new(&score.tempo);
+    render::render_section(&score, &tempo, &notes, id, range, audio)
+}
+
+/// The samples of its recording that a stretch of a part needs.
+pub fn audio_range(
+    json: &[u8],
+    id: &str,
+    range: std::ops::Range<usize>,
+) -> Result<AudioRange, ScoreError> {
+    let score = read(json)?;
+    render::audio_range(&score, &Tempo::new(&score.tempo), id, range)
 }
 
 /// The latest frame from which the effects of a part can start and sound right at `start`.
@@ -163,6 +192,8 @@ pub fn render_note(json: &[u8], trial: &Trial) -> Result<Vec<f32>, ScoreError> {
         pitch: trial.pitch,
         velocity: trial.velocity,
         index: 0,
+        beat: 0.0,
+        length: 0.0,
     };
     render::render_note(&score, &Tempo::new(&score.tempo), &trial.sound, &note)
 }

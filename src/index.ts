@@ -16,4 +16,5 @@ export {
   type Sound,
 } from "./parse.js";
 export { findScore, type LoadedScore, loadScore } from "./score.js";
+export { audioIn, type AudioReader } from "./recordings.js";
 export { encodeWav, writeTrack } from "./write.js";

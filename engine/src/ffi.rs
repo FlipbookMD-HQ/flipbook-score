@@ -4,8 +4,8 @@
 use crate::render::{instruments, Mixer};
 use crate::tempo::Tempo;
 use crate::{
-    compose, effects_start, plan, play_effects, render_note, render_section, track, Formula, Note,
-    Score, ScoreError, Trial,
+    audio_range, compose, effects_start, plan, play_effects, render_note, render_section_with,
+    track, Formula, Note, Score, ScoreError, Trial,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -91,13 +91,31 @@ pub unsafe extern "C" fn score_start(input: *const u8, length: usize) -> *const 
     answer(render.map(|render| std::ptr::from_mut(Box::leak(Box::new(render))) as usize))
 }
 
-/// Adds the next part. The result is false when there is none left.
+/// 32-bit samples from memory that has no alignment.
+unsafe fn samples_at(audio: *const u8, length: usize) -> Vec<f32> {
+    if length == 0 {
+        return Vec::new();
+    }
+    std::slice::from_raw_parts(audio, length)
+        .chunks_exact(4)
+        .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        .collect()
+}
+
+/// Adds the next part. The result is false when there is none left. `audio` has what the part needs
+/// of its recording.
 ///
 /// # Safety
-/// `render` must come from `score_start`.
+/// `render` must come from `score_start`, and `audio` from `score_alloc` with at least `length` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn score_step(render: *mut Render) -> *const Output {
-    answer((*render).mixer.as_mut().map_or(Ok(false), Mixer::step))
+pub unsafe extern "C" fn score_step(
+    render: *mut Render,
+    audio: *const u8,
+    length: usize,
+) -> *const Output {
+    let audio = samples_at(audio, length);
+    let mixer = (*render).mixer.as_mut();
+    answer(mixer.map_or(Ok(false), |mixer| mixer.step(&audio)))
 }
 
 /// The finished track. Call it once.
@@ -147,6 +165,15 @@ pub unsafe extern "C" fn score_formulas(input: *const u8, length: usize) -> *con
     Box::leak(Box::new(Output::new(0, &errors)))
 }
 
+/// A note of a plan also says where it is in beats, so it can be written down as it is.
+#[derive(Serialize)]
+struct Planned<'a> {
+    #[serde(flatten)]
+    note: &'a Note,
+    beat: f64,
+    length: f64,
+}
+
 /// Makes the notes and timing without any sound.
 ///
 /// # Safety
@@ -154,10 +181,19 @@ pub unsafe extern "C" fn score_formulas(input: *const u8, length: usize) -> *con
 #[no_mangle]
 pub unsafe extern "C" fn score_plan(input: *const u8, length: usize) -> *const Output {
     let output = match plan(std::slice::from_raw_parts(input, length)) {
-        Ok(plan) => Output::new(
-            0,
-            &serde_json::json!({ "notes": plan.notes, "beats": plan.beats, "beatTimes": plan.beat_times }),
-        ),
+        Ok(plan) => {
+            let notes: Vec<Planned> = (plan.notes.iter())
+                .map(|note| Planned {
+                    note,
+                    beat: note.beat,
+                    length: note.length,
+                })
+                .collect();
+            Output::new(
+                0,
+                &serde_json::json!({ "notes": notes, "beats": plan.beats, "beatTimes": plan.beat_times }),
+            )
+        }
         Err(error) => Output::new(1, &error),
     };
     Box::leak(Box::new(output))
@@ -175,15 +211,21 @@ struct Solo<'a> {
     note: Option<Trial>,
 }
 
-fn solo(json: &[u8]) -> Result<Output, ScoreError> {
-    let invalid = |what: String| ScoreError::score(what, "Give a score and a part or a note.");
-    let request: Solo =
-        serde_json::from_slice(json).map_err(|e| invalid(format!("Cannot read this: {e}.")))?;
+fn invalid(what: String) -> ScoreError {
+    ScoreError::score(what, "Give a score and a part or a note.")
+}
+
+fn request(json: &[u8]) -> Result<Solo<'_>, ScoreError> {
+    serde_json::from_slice(json).map_err(|e| invalid(format!("Cannot read this: {e}.")))
+}
+
+fn solo(json: &[u8], audio: &[f32]) -> Result<Output, ScoreError> {
+    let request = request(json)?;
     let score = request.score.get().as_bytes();
     let (samples, answer) = match (request.part, request.note) {
         (Some(id), None) => {
             let [from, to] = request.section;
-            let section = render_section(score, &id, from..to)?;
+            let section = render_section_with(score, &id, from..to, audio)?;
             let answer = serde_json::json!({ "peak": section.peak, "power": section.power });
             (section.samples, answer)
         }
@@ -197,13 +239,34 @@ fn solo(json: &[u8]) -> Result<Output, ScoreError> {
     })
 }
 
-/// Plays a stretch of one part, or one note, in mono. The samples are in `left`.
+/// The samples of its recording that a stretch of a part needs.
 ///
 /// # Safety
 /// `input` must come from `score_alloc(length)`.
 #[no_mangle]
-pub unsafe extern "C" fn score_solo(input: *const u8, length: usize) -> *const Output {
-    let output = solo(std::slice::from_raw_parts(input, length));
+pub unsafe extern "C" fn score_audio(input: *const u8, length: usize) -> *const Output {
+    let json = std::slice::from_raw_parts(input, length);
+    answer(request(json).and_then(|solo| {
+        let id = solo.part.unwrap_or_default();
+        let [from, to] = solo.section;
+        audio_range(solo.score.get().as_bytes(), &id, from..to)
+    }))
+}
+
+/// Plays a stretch of one part, or one note, in mono. The samples are in `left`. `audio` has what
+/// the stretch needs of a recording.
+///
+/// # Safety
+/// Both must come from `score_alloc` with their length in bytes.
+#[no_mangle]
+pub unsafe extern "C" fn score_solo(
+    input: *const u8,
+    length: usize,
+    audio: *const u8,
+    audio_length: usize,
+) -> *const Output {
+    let audio = samples_at(audio, audio_length);
+    let output = solo(std::slice::from_raw_parts(input, length), &audio);
     Box::leak(Box::new(
         output.unwrap_or_else(|error| Output::new(1, &error)),
     ))
@@ -252,10 +315,7 @@ pub unsafe extern "C" fn score_effects(
     memory_length: usize,
 ) -> *const Output {
     let json = std::slice::from_raw_parts(input, length);
-    let samples: Vec<f32> = std::slice::from_raw_parts(samples, samples_length)
-        .chunks_exact(4)
-        .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
-        .collect();
+    let samples = samples_at(samples, samples_length);
     let memory = std::slice::from_raw_parts(memory, memory_length);
     let played = chain(json)
         .and_then(|c| play_effects(c.score.get().as_bytes(), &c.part, c.from, &samples, memory));
