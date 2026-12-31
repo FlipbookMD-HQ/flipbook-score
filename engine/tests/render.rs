@@ -1,6 +1,6 @@
 use flipbook_score_engine::{
-    compose, plan, render, render_note, render_section, Note, ScoreError, Section, Trial,
-    SAMPLE_RATE,
+    compose, plan, play_effects, render, render_note, render_section, Note, ScoreError, Section,
+    Trial, SAMPLE_RATE,
 };
 
 const EVEN: &str =
@@ -631,4 +631,237 @@ fn refuses_sections_outside_the_track_or_between_energy_values() {
         let error = render_section(json.as_bytes(), "p0", range).unwrap_err();
         assert!(error.message.contains("section"), "{}", error.message);
     }
+}
+
+const FILTER: &str = r#"{"kind":"filter","type":"low","cutoff":1800,"q":0.7}"#;
+const ECHO: &str = r#"{"kind":"echo","time":0.75,"feedback":0.6,"mix":0.4}"#;
+const REVERB: &str = r#"{"kind":"reverb","size":0.4,"mix":0.4}"#;
+
+/// Gives every part the same effects.
+fn with_effects(json: &str, effects: &str) -> String {
+    json.replace(r#""from":0"#, &format!(r#""from":0,"effects":[{effects}]"#))
+}
+fn loudest(sound: &[f32]) -> f64 {
+    sound
+        .iter()
+        .fold(0.0f64, |max, v| max.max(f64::from(*v).abs()))
+}
+/// The largest difference, in decibels below the loudest moment.
+fn difference(a: &[f32], b: &[f32]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let pairs = a.iter().zip(b);
+    let most = pairs.fold(0.0f64, |max, (a, b)| {
+        max.max((f64::from(*a) - f64::from(*b)).abs())
+    });
+    20.0 * (most.max(1e-12) / loudest(a)).log10()
+}
+/// A click at the start, and then silence.
+fn click(effects: &str, tempo: &str) -> Vec<f32> {
+    let json = with_effects(&score(1, "minor", 6.0, &part("a", EVEN, RULES[0])), effects);
+    let mut samples = vec![0.0; 6 * SAMPLE_RATE];
+    samples[0] = 1.0;
+    let json = json.replace(STEADY, tempo);
+    play_effects(json.as_bytes(), "a", 0, &samples, &[])
+        .unwrap()
+        .0
+        .samples
+}
+
+#[test]
+fn an_echo_repeats_on_the_beat_and_gets_quieter() {
+    // Half a beat is 12,000 samples at 120 bpm.
+    let heard = click(
+        r#"{"kind":"echo","time":0.5,"feedback":0.5,"mix":0.4}"#,
+        STEADY,
+    );
+    let found: Vec<(usize, f32)> = (heard.iter().copied().enumerate())
+        .filter(|(_, v)| v.abs() > 0.04)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (0, 0.6),
+            (12_000, 0.4),
+            (24_000, 0.2),
+            (36_000, 0.1),
+            (48_000, 0.05)
+        ]
+    );
+}
+
+#[test]
+fn an_echo_lands_on_its_beat_when_the_tempo_changes() {
+    // Beat 1 is at 0.5 seconds. Then the tempo halves, so beat 2 is at 1.5 seconds.
+    let slower = STEADY.replace("}]", r#"},{"beat":1,"bpm":60,"curve":"step"}]"#);
+    let heard = click(r#"{"kind":"echo","time":2,"feedback":0,"mix":1}"#, &slower);
+    let (at, _) = (heard.iter().enumerate())
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .unwrap();
+    assert!(at.abs_diff(SAMPLE_RATE * 3 / 2) < 4, "{at}");
+}
+
+#[test]
+fn a_reverb_fades_by_60_db_in_its_time() {
+    for (size, seconds) in [(0.0, 0.3), (0.5, 1.34)] {
+        let heard = click(
+            &format!(r#"{{"kind":"reverb","size":{size},"mix":1}}"#),
+            STEADY,
+        );
+        let power = |from: f64| {
+            let from = (from * SAMPLE_RATE as f64) as usize;
+            let range = heard[from..from + 4_800].iter();
+            range.map(|v| f64::from(*v).powi(2)).sum::<f64>()
+        };
+        let fall = 10.0 * (power(0.15) / power(0.15 + seconds)).log10();
+        // High tones fall faster, so it is a little more than 60.
+        assert!((57.0..80.0).contains(&fall), "{size}: {fall}");
+    }
+}
+
+#[test]
+fn a_filter_keeps_its_side() {
+    let json = score(1, "minor", 2.0, &part("a", EVEN, RULES[0]));
+    let play = |kind: &str, freq: f64| {
+        let effect = format!(r#"{{"kind":"filter","type":"{kind}","cutoff":1000,"q":0.7}}"#);
+        let tone: Vec<f32> = (0..SAMPLE_RATE)
+            .map(|i| (std::f64::consts::TAU * freq * i as f64 / SAMPLE_RATE as f64).sin() as f32)
+            .collect();
+        let json = with_effects(&json, &effect);
+        let (section, _) = play_effects(json.as_bytes(), "a", 0, &tone, &[]).unwrap();
+        loudest(&section.samples[24_000..])
+    };
+    assert!(play("low", 100.0) > 0.95 && play("low", 10_000.0) < 0.02);
+    assert!(play("high", 100.0) < 0.02 && play("high", 10_000.0) > 0.95);
+    assert!(play("band", 1000.0) > 0.95 && play("band", 50.0) < 0.1);
+}
+
+#[test]
+fn sections_with_effects_match_the_whole_part() {
+    let step = SAMPLE_RATE / 60;
+    let long = r#"{"kind":"echo","time":1.5,"feedback":0.9,"mix":0.5}"#;
+    let ring = r#"{"kind":"filter","type":"band","cutoff":60,"q":20}"#;
+    for tempo in [STEADY, RISE] {
+        for effects in [
+            [FILTER, ECHO, REVERB].join(","),
+            [ECHO, ECHO, ECHO, ECHO].join(","),
+            [REVERB, REVERB, REVERB].join(","),
+            [ring, ring].join(","),
+            long.to_string(),
+        ] {
+            let plain = every_kind(24.31).replace(RISE, tempo);
+            let json = with_effects(&plain, &effects);
+            for id in ["p0", "p3"] {
+                let all = render_section(json.as_bytes(), id, 0..usize::MAX).unwrap();
+                // Alone, as after a jump.
+                for from in [240 * step, 1200 * step] {
+                    let alone = render_section(json.as_bytes(), id, from..from + 48_000).unwrap();
+                    let same = &all.samples[from..from + 48_000];
+                    let found = difference(same, &alone.samples);
+                    assert!(found < -90.0, "{effects} {id} {from}: {found}");
+                }
+                // One after the other, from the sound without effects.
+                let own = whole(plain.as_bytes(), id).unwrap();
+                let (mut joined, mut memory) = (Vec::new(), Vec::new());
+                let mut once = Vec::new();
+                for (length, out) in [(own.len(), &mut once), (97 * step, &mut joined)] {
+                    memory.clear();
+                    for piece in own.chunks(length) {
+                        let first = out.len();
+                        let (section, next) =
+                            play_effects(json.as_bytes(), id, first, piece, &memory).unwrap();
+                        out.extend(section.samples);
+                        memory = next;
+                    }
+                }
+                let other = joined.iter().zip(&once).position(|(a, b)| a != b);
+                assert_eq!(other, None, "{effects} {id} {tempo}: another sample");
+                // Not the same bits, because the part's own sound was rounded to 32 bits.
+                let found = difference(&all.samples, &joined);
+                assert!(found < -110.0, "{effects} {id}: {found}");
+            }
+        }
+    }
+}
+
+#[test]
+fn effects_that_are_bypassed_or_missing_change_nothing() {
+    let plain = every_kind(3.0);
+    let off = |effect: &str| effect.replace('}', r#","bypass":true}"#);
+    let same = render(plain.as_bytes()).unwrap().audio;
+    for effects in [
+        String::new(),
+        [off(FILTER), off(ECHO), off(REVERB)].join(","),
+    ] {
+        let audio = render(with_effects(&plain, &effects).as_bytes())
+            .unwrap()
+            .audio;
+        assert!(audio.left == same.left && audio.right == same.right);
+        assert!(audio.ringing.is_empty());
+    }
+}
+
+#[test]
+fn order_and_bypass_can_be_heard() {
+    let off = FILTER.replace('}', r#","bypass":true}"#);
+    let play = |effects: &[&str]| {
+        let json = with_effects(&every_kind(3.0), &effects.join(","));
+        whole(json.as_bytes(), "p0").unwrap()
+    };
+    // The order of two linear effects matters only with a mix of the sound itself, or a tempo
+    // change that bends the echo.
+    let late = r#"{"kind":"echo","time":1,"feedback":0.6,"mix":0.4}"#;
+    assert!(difference(&play(&[FILTER, late]), &play(&[late, FILTER])) > -60.0);
+    assert!(difference(&play(&[FILTER, ECHO]), &play(&[&off, ECHO])) > -40.0);
+}
+
+#[test]
+fn a_track_with_effects_repeats_and_fades_out_at_its_end() {
+    let effects = [FILTER, ECHO, REVERB].join(",");
+    let json = with_effects(&every_kind(4.0), &effects);
+    let [a, b] = [0, 1].map(|_| render(json.as_bytes()).unwrap());
+    assert!(a.audio.left == b.audio.left && a.audio.right == b.audio.right);
+    assert_eq!(a.audio.ringing, ["p0", "p1", "p2", "p3"]);
+    assert!(a.audio.left[a.audio.left.len() - 1].abs() < 1e-9);
+    assert!(loudest(&a.audio.left[a.audio.left.len() - 480..]) < 0.01);
+    // Stopping early enough leaves room for the echo, and a muted part is not heard anyway.
+    let early = every_kind(12.0).replace(r#""from":0"#, r#""from":0,"to":2"#);
+    let short = r#"{"kind":"echo","time":0.5,"feedback":0.2,"mix":0.4}"#;
+    let ringing = |json: &str, effects: &str| {
+        let track = render(with_effects(json, effects).as_bytes()).unwrap();
+        track.audio.ringing.len()
+    };
+    assert_eq!(ringing(&early, short), 0);
+    let muted = every_kind(4.0).replace(r#""from":0"#, r#""from":0,"mute":true"#);
+    assert_eq!(ringing(&muted, &effects), 0);
+}
+
+#[test]
+fn refuses_effects_outside_their_limits() {
+    let json = score(1, "minor", 2.0, &part("a", EVEN, RULES[0]));
+    for (effect, field) in [
+        (ECHO.replace("0.6", "0.91"), "feedback"),
+        (ECHO.replace("0.75", "5"), "time"),
+        (FILTER.replace("1800", "1"), "cutoff"),
+        (REVERB.replace(r#""size":0.4"#, r#""size":2"#), "size"),
+        ([ECHO; 5].join(","), "effects"),
+    ] {
+        let error = render(with_effects(&json, &effect).as_bytes())
+            .err()
+            .unwrap();
+        assert!(error.message.contains(field), "{}", error.message);
+    }
+    // Memory of another chain, or a damaged one.
+    let samples = vec![0.0; 4_800];
+    let echo = with_effects(&json, ECHO);
+    let reverb = with_effects(&json, REVERB);
+    let (_, memory) = play_effects(echo.as_bytes(), "a", 0, &samples, &[]).unwrap();
+    for (json, memory) in [
+        (&reverb, &memory[..]),
+        (&echo, &memory[..9]),
+        (&echo, &[255; 8]),
+    ] {
+        let error = play_effects(json.as_bytes(), "a", 4_800, &samples, memory).unwrap_err();
+        assert!(error.message.contains("memory"), "{}", error.message);
+    }
+    assert!(play_effects(echo.as_bytes(), "a", 95_000, &samples, &[]).is_err());
 }

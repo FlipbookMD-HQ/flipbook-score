@@ -4,7 +4,8 @@
 use crate::render::{instruments, Mixer};
 use crate::tempo::Tempo;
 use crate::{
-    compose, plan, render_note, render_section, track, Formula, Note, Score, ScoreError, Trial,
+    compose, effects_start, plan, play_effects, render_note, render_section, track, Formula, Note,
+    Score, ScoreError, Trial,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -20,6 +21,7 @@ pub struct Output {
     right: *const f32,
     /// Frames per channel.
     length: u32,
+    /// The MIDI file, or what the effects still hold.
     midi: *const u8,
     midi_length: u32,
 }
@@ -125,7 +127,7 @@ pub unsafe extern "C" fn score_finish(render: *mut Render) -> *const Output {
         midi: leak(track.midi),
         ..Output::new(
             0,
-            &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain, "trimmed": track.audio.trimmed, "beats": track.beats, "beatTimes": track.beat_times, "energy": track.audio.energy }),
+            &serde_json::json!({ "notes": track.notes, "gain": track.audio.gain, "trimmed": track.audio.trimmed, "ringing": track.audio.ringing, "beats": track.beats, "beatTimes": track.beat_times, "energy": track.audio.energy }),
         )
     }))
 }
@@ -205,4 +207,69 @@ pub unsafe extern "C" fn score_solo(input: *const u8, length: usize) -> *const O
     Box::leak(Box::new(
         output.unwrap_or_else(|error| Output::new(1, &error)),
     ))
+}
+
+/// The effects of one part, from a frame on.
+#[derive(Deserialize)]
+struct Chain<'a> {
+    #[serde(borrow)]
+    score: &'a RawValue,
+    part: String,
+    from: usize,
+}
+
+fn chain(json: &[u8]) -> Result<Chain<'_>, ScoreError> {
+    serde_json::from_slice(json).map_err(|e| {
+        ScoreError::score(
+            format!("Cannot read this: {e}."),
+            "Give a score, a part and a frame.",
+        )
+    })
+}
+
+/// The latest frame from which the effects of a part can start and sound right at `from`.
+///
+/// # Safety
+/// `input` must come from `score_alloc(length)`.
+#[no_mangle]
+pub unsafe extern "C" fn score_effects_start(input: *const u8, length: usize) -> *const Output {
+    let json = std::slice::from_raw_parts(input, length);
+    answer(chain(json).and_then(|c| effects_start(c.score.get().as_bytes(), &c.part, c.from)))
+}
+
+/// Adds the effects of a part to 32-bit samples. The result has the new ones in `left`, and what the
+/// next stretch needs as `memory` in `midi`.
+///
+/// # Safety
+/// All three must come from `score_alloc` with their length in bytes.
+#[no_mangle]
+pub unsafe extern "C" fn score_effects(
+    input: *const u8,
+    length: usize,
+    samples: *const u8,
+    samples_length: usize,
+    memory: *const u8,
+    memory_length: usize,
+) -> *const Output {
+    let json = std::slice::from_raw_parts(input, length);
+    let samples: Vec<f32> = std::slice::from_raw_parts(samples, samples_length)
+        .chunks_exact(4)
+        .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+        .collect();
+    let memory = std::slice::from_raw_parts(memory, memory_length);
+    let played = chain(json)
+        .and_then(|c| play_effects(c.score.get().as_bytes(), &c.part, c.from, &samples, memory));
+    Box::leak(Box::new(match played {
+        Ok((section, memory)) => Output {
+            length: section.samples.len() as u32,
+            left: leak(section.samples),
+            midi_length: memory.len() as u32,
+            midi: leak(memory),
+            ..Output::new(
+                0,
+                &serde_json::json!({ "peak": section.peak, "power": section.power }),
+            )
+        },
+        Err(error) => Output::new(1, &error),
+    }))
 }
