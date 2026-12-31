@@ -45,6 +45,7 @@ Beats follow the tempo, so every part stays together. [examples/track.score.yml]
 - **Blocks:** `blocks: [{ from: 0, to: 16 }, { from: 24, to: 40 }]` lets a part rest and come back. Its rhythm and melody start again in every block, so it returns with the same phrase. Use it instead of `from` and `to`.
 - **Effects:** `effects: [{ kind: echo, time: 0.75 }]` adds filters, echo and reverb to a part. See [effects](docs/effects.md).
 - **Written notes:** `notes: [{ beat: 0, note: A4, length: 0.5 }]` replaces the rules of a part. See [notes](docs/notes.md).
+- **Recordings:** `audio: { src: assets/voice.wav, at: 16 }` plays a WAV file as a part. See [recordings](docs/recordings.md).
 - **Mute:** `mute: true` leaves a part out of all three exported files. A warning names it.
 - **Tempo:** a list such as `[{ beat: 0, bpm: 100 }, { beat: 16, bpm: 124, curve: linear }]`. `linear` changes gradually from the tempo before it; `step`, the default, jumps.
 

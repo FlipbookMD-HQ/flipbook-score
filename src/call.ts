@@ -11,16 +11,15 @@ export interface Note {
   velocity: number;
 }
 
-type CallName = "score_start" | "score_formulas" | "score_plan" | "score_solo" | "score_effects_start";
-type StepName = "score_step" | "score_finish";
+type CallName = "score_start" | "score_formulas" | "score_plan" | "score_audio" | "score_effects_start";
 
 interface EngineExports
   extends
     Record<CallName, (input: number, length: number) => number>,
-    Record<StepName, (render: number) => number> {
+    Record<"score_effects" | "score_solo" | "score_step", (...pointersAndLengths: number[]) => number> {
   memory: WebAssembly.Memory;
   score_alloc(length: number): number;
-  score_effects(...pointersAndLengths: number[]): number;
+  score_finish(render: number): number;
 }
 
 function open(module: WebAssembly.Module) {
@@ -44,14 +43,26 @@ function open(module: WebAssembly.Module) {
     new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes);
     return [at, bytes.length];
   };
+  const bytesOf = (samples: Float32Array) =>
+    new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
   const json = (input: unknown) => give(new TextEncoder().encode(JSON.stringify(input)));
   return {
     call: (name: CallName, input: unknown) => read(engine[name](...json(input))),
     effects(input: unknown, samples: Float32Array, memory: Uint8Array) {
-      const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-      return read(engine.score_effects(...json(input), ...give(bytes), ...give(memory)));
+      return read(engine.score_effects(...json(input), ...give(bytesOf(samples)), ...give(memory)));
     },
-    step: (name: StepName, render: number) => read(engine[name](render)),
+    solo: (input: unknown, audio: Float32Array) =>
+      read(engine.score_solo(...json(input), ...give(bytesOf(audio)))),
+    /** Nothing is freed while a track is made, so every recording uses the same place. */
+    place(bytes: number) {
+      const at = engine.score_alloc(bytes);
+      return (audio: Float32Array): [number, number] => {
+        new Uint8Array(engine.memory.buffer, at, bytes).set(bytesOf(audio));
+        return [at, audio.byteLength];
+      };
+    },
+    step: (render: number, audio: [number, number]) => read(engine.score_step(render, ...audio)),
+    finish: (render: number) => read(engine.score_finish(render)),
   };
 }
 
@@ -67,14 +78,33 @@ export const callEffects = (
   memory: Uint8Array,
 ) => open(module).effects(input, samples, memory);
 
+/** Plays a stretch of one part, or one note. `audio` is what the stretch needs of a recording. */
+export const callSolo = (
+  module: WebAssembly.Module,
+  input: unknown,
+  audio: Float32Array = new Float32Array(),
+) => open(module).solo(input, audio);
+
+/** Which samples of its recording a stretch of a part needs, and the sample of the track where it starts. */
+export interface AudioRange {
+  from: number;
+  to: number;
+  start: number;
+}
+export const audioRange = (
+  module: WebAssembly.Module,
+  input: { score: unknown; part: string; section: [number, number] },
+) => call(module, "score_audio", input).answer as AudioRange;
+
 /** Makes a track one part at a time, all in the same memory. */
-export function startTrack(module: WebAssembly.Module, score: unknown) {
+export function startTrack(module: WebAssembly.Module, score: unknown, frames: number, hasAudio: boolean) {
   const engine = open(module);
   const render = engine.call("score_start", score).answer as number;
+  const give = engine.place(hasAudio ? frames * 4 : 0);
   return {
     /** Adds the next part. Returns false when there is none left. */
-    step: () => engine.step("score_step", render).answer as boolean,
-    finish: () => engine.step("score_finish", render),
+    step: (audio?: Float32Array) => engine.step(render, audio ? give(audio) : [0, 0]).answer as boolean,
+    finish: () => engine.finish(render),
   };
 }
 

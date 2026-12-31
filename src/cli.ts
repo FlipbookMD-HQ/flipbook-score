@@ -57,9 +57,9 @@ async function create(args: string[]): Promise<Result> {
 
 async function check(args: string[]): Promise<Result> {
   const { input } = parse(args, { json: { type: "boolean" } });
-  const { file, score, warnings } = await loadScore(input);
+  const { file, score, audio, warnings } = await loadScore(input);
   // Some mistakes, such as dividing by zero, only happen while a note plays.
-  const track = await renderScore(score);
+  const track = await renderScore(score, { audio });
   const text = `${file} is ready (${score.duration} s, ${track.timing.notes.length} notes)`;
   return { files: [file], warnings: [...warnings, ...track.warnings], text };
 }
@@ -69,10 +69,11 @@ const PROGRESS_AFTER_MS = 1000;
 
 async function exportScore(args: string[], { err }: Output): Promise<Result> {
   const { input, values } = parse(args, { json: { type: "boolean" }, output: { type: "string" } });
-  const { root, score, warnings } = await loadScore(input);
+  const { root, score, audio, warnings } = await loadScore(input);
   const started = performance.now();
   let shown = 0;
   const track = await renderScore(score, {
+    audio,
     onProgress({ done, total }) {
       const quarter = Math.floor((done / total) * 4);
       if (values.json || quarter === shown || performance.now() - started < PROGRESS_AFTER_MS) return;

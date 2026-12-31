@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
-import { type Note, startTrack } from "./call.js";
+import { audioRange, type Note, startTrack } from "./call.js";
 import type { Issue } from "./issues.js";
-import type { Score } from "./parse.js";
+import type { Part, Score } from "./parse.js";
+import type { AudioReader } from "./recordings.js";
 
 /** `beats.json`. Times are seconds from the first audio sample. See schema/beats.schema.json. */
 export interface TimingMap {
@@ -62,13 +63,38 @@ export interface RenderOptions {
   signal?: AbortSignal;
   /** Counts parts. */
   onProgress?(progress: { done: number; total: number }): void;
+  /** Reads the recordings of the score, such as `LoadedScore.audio`. */
+  audio?: AudioReader;
 }
 
-/** Turns a score into stereo audio, a timing map and MIDI. Reads and writes no project files. */
-export async function renderScore(score: Score, { signal, onProgress }: RenderOptions = {}): Promise<Track> {
+/** Turns a score into stereo audio, a timing map and MIDI. Writes no files, and reads only recordings. */
+export async function renderScore(
+  score: Score,
+  { signal, onProgress, audio }: RenderOptions = {},
+): Promise<Track> {
   signal?.throwIfAborted();
-  const track = startTrack(await loadEngine(), score);
-  for (let done = 1; track.step(); done++) {
+  const engine = await loadEngine();
+  const frames = Math.round(score.duration * SAMPLE_RATE);
+  const cut: Issue[] = [];
+  /** The piece of its recording that a part plays. */
+  async function recordingOf(part: Part | undefined) {
+    if (!part?.audio) return undefined;
+    if (!audio) throw new TypeError('A score with recordings needs the option "audio".');
+    const all = await audio(part.audio.src);
+    const { from, to, start } = audioRange(engine, { score, part: part.id, section: [0, frames] });
+    const wanted = Math.min(all.length, Math.round((part.audio.to ?? Infinity) * SAMPLE_RATE));
+    if (!part.mute && start + wanted - from > frames) {
+      const when =
+        start < frames ? "is longer than the track, so its end is" : "starts after the track, so it is";
+      const message = `The recording in the part ${JSON.stringify(part.id)} ${when} not heard.`;
+      const hint = 'Make the duration longer, or shorten the recording with "to".';
+      cut.push({ code: "AUDIO_TRIMMED", message, hint });
+    }
+    return all.subarray(from, to);
+  }
+  const hasAudio = score.parts.some((part) => part.audio);
+  const track = startTrack(engine, score, frames, hasAudio);
+  for (let done = 1; track.step(await recordingOf(score.parts[done - 1])); done++) {
     onProgress?.({ done, total: score.parts.length });
     // Lets a cancel in, and anything else that waits.
     await setImmediate();
@@ -88,7 +114,9 @@ export async function renderScore(score: Score, { signal, onProgress }: RenderOp
     warnings.push({ code: "PART_MUTED", message, hint: 'To hear them, remove "mute" from these parts.' });
   }
   const end = beats.toFixed(1).replace(/\.0$/, "");
-  for (const { id, from, to = 0, mute, notes } of score.parts) {
+  warnings.push(...cut);
+  for (const { id, from, to = 0, mute, notes, audio } of score.parts) {
+    if (audio) continue;
     if (notes) {
       const lost = notes.filter(({ beat }) => beat >= beats - 1e-9).length;
       if (mute || !lost) continue;

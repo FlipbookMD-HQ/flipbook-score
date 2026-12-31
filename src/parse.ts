@@ -76,6 +76,17 @@ export interface Block {
   to: number;
 }
 
+/** A recording that plays as a part. It keeps its own speed when the tempo changes. */
+export interface PartAudio {
+  /** A WAV file in the project. */
+  src: string;
+  /** The beat where it starts. */
+  at: number;
+  /** The piece of the file that plays, in seconds. Without `to`, it plays to the end of the file. */
+  from: number;
+  to?: number;
+}
+
 /** A note that was written by hand. Beats count from the start of the track. */
 export interface WrittenNote {
   beat: number;
@@ -144,6 +155,8 @@ export interface Part {
    * empty. The rules stay here to return to: without any in the file, they are `NO_RULES`.
    */
   notes?: WrittenNote[];
+  /** Plays a recording instead of a sound with notes. The rules are then `NO_RULES`, and not used. */
+  audio?: PartAudio;
 }
 
 /** A checked score with every default filled in. Pitches are MIDI note numbers. */
@@ -174,7 +187,7 @@ export function parseNote(value: unknown): number | null {
 const SEED = { min: 0, max: 4_294_967_295, integer: true };
 const PART_FIELDS = [
   ...["id", "sound", "rhythm", "melody", "from", "to", "blocks", "gain", "pan", "mute"],
-  ...["seed", "seedName", "effects", "notes"],
+  ...["seed", "seedName", "effects", "notes", "audio"],
 ];
 const NOTE_HINT = "Use a note and octave, such as A2, C#4 or Bb3.";
 const RHYTHMS = { euclidean: ["pulses", "steps", "rotate"], steps: ["pattern"] } as const;
@@ -468,14 +481,15 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
     const pan = reader.number(item, "pan", at, { min: -1, max: 1 }) ?? 0;
     const effects = item.effects == null ? [] : readEffects(item, at, reader);
     const sound = reader.choice(item, "sound", at, sounds) ?? BASIC;
+    const audio = item.audio == null ? undefined : readAudio(item, at, reader);
     const notes = item.notes == null ? undefined : readNotes(item, at, reader);
     const { rhythm, melody } = {
       rhythm:
-        notes && item.rhythm == null
+        (notes || audio) && item.rhythm == null
           ? { ...NO_RULES.rhythm }
           : readRhythm(item.rhythm, [...at, "rhythm"], reader),
       melody:
-        notes && item.melody == null
+        (notes || audio) && item.melody == null
           ? { ...NO_RULES.melody }
           : readMelody(item.melody, [...at, "melody"], reader),
     };
@@ -489,9 +503,35 @@ function readParts(score: Fields, sounds: readonly string[], reader: FieldReader
       ...(blocks.length ? { blocks } : {}),
       ...(effects.length ? { effects } : {}),
       ...(notes ? { notes } : {}),
+      ...(audio ? { audio } : {}),
     });
   }
   return parts;
+}
+
+/** What only a part with notes has. */
+const NOTE_FIELDS = ["sound", "rhythm", "melody", "notes", "blocks", "from", "to"];
+
+function readAudio(from: Fields, at: FieldPath, reader: FieldReader): PartAudio {
+  for (const key of NOTE_FIELDS.filter((key) => from[key] != null)) {
+    const message = `${quote(key)} cannot be used together with "audio".`;
+    reader.add([...at, key], message, "Remove it, or give the recording a part of its own.");
+  }
+  const here = [...at, "audio"];
+  const item = reader.object(from.audio, here, ["src", "at", "from", "to"]) ?? {};
+  const src = reader.string(item, "src", here, 255, true);
+  if (src && !/\.wav$/i.test(src)) {
+    const hint = "Save it as WAV with 48,000 samples a second, then use a path such as assets/voice.wav.";
+    reader.add([...here, "src"], `${quote(src)} is not a WAV file.`, hint);
+  }
+  const start = reader.number(item, "from", here, { min: 0, max: MAX_SECONDS }) ?? 0;
+  const to = reader.number(item, "to", here, { above: start, max: MAX_SECONDS });
+  return {
+    src: src ?? "",
+    at: reader.number(item, "at", here, BEAT, true) ?? 0,
+    from: start,
+    ...(to === undefined ? {} : { to }),
+  };
 }
 
 const EFFECTS = {

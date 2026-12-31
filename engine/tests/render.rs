@@ -1,6 +1,6 @@
 use flipbook_score_engine::{
-    compose, plan, play_effects, render, render_note, render_section, Note, ScoreError, Section,
-    Trial, SAMPLE_RATE,
+    audio_range, compose, plan, play_effects, render, render_note, render_section,
+    render_section_with, render_with, Note, ScoreError, Section, Trial, SAMPLE_RATE,
 };
 
 const EVEN: &str =
@@ -1010,4 +1010,58 @@ fn overlapping_written_notes_stay_apart_in_midi() {
             (2880, false, 67),
         ]
     );
+}
+
+/// A recording of 1.5 seconds.
+fn recorded() -> Vec<f32> {
+    (0..72_000)
+        .map(|i| (f64::from(i) / 30.0).sin() as f32 * 0.6)
+        .collect()
+}
+fn recording(id: &str, audio: &str, more: &str) -> String {
+    part(id, EVEN, RULES[0]).replace("\"gain\"", &format!("\"audio\":{audio},{more}\"gain\""))
+}
+fn needed(json: &str, id: &str, range: std::ops::Range<usize>) -> Vec<f32> {
+    let all = recorded();
+    let range = audio_range(json.as_bytes(), id, range).unwrap();
+    all[range.from.min(all.len())..range.to.min(all.len())].to_vec()
+}
+
+#[test]
+fn a_recording_is_the_same_in_sections_and_in_the_track() {
+    let tempo = r#"[{"beat":0,"bpm":90,"curve":"step"},{"beat":8,"bpm":150,"curve":"linear"}]"#;
+    for audio in [
+        r#"{"src":"a.wav","at":1.3,"from":0}"#,
+        r#"{"src":"a.wav","at":0,"from":0.2,"to":0.9}"#,
+        r#"{"src":"a.wav","at":3.1,"from":0,"to":300}"#,
+    ] {
+        let json = score(1, "minor", 3.0, &recording("a", audio, ""));
+        let json = json.replace(r#"[{"beat":0,"bpm":120,"curve":"step"}]"#, tempo);
+        // The reader of a file knows `src`; the engine gets samples.
+        let json = json.replace(r#""src":"a.wav","#, "");
+        assert!(notes(&json).is_empty());
+        let track = render_with(json.as_bytes(), |id| needed(&json, id, 0..144_000)).unwrap();
+        assert!(track.audio.left.iter().any(|v| v.abs() > 0.4));
+        assert!(track.audio.left.last().unwrap().abs() < 1e-6);
+        for from in (0..144_000).step_by(8000) {
+            let range = from..from + 8000;
+            let own = needed(&json, "a", range.clone());
+            let section = render_section_with(json.as_bytes(), "a", range.clone(), &own).unwrap();
+            for (value, wanted) in section.samples.iter().zip(&track.audio.left[range]) {
+                assert!((value - wanted).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_recordings_that_cannot_be_played() {
+    for audio in [
+        r#"{"at":-1,"from":0}"#,
+        r#"{"at":0,"from":301}"#,
+        r#"{"at":0,"from":2,"to":1}"#,
+    ] {
+        let json = score(1, "minor", 3.0, &recording("a", audio, ""));
+        assert!(compose(json.as_bytes()).is_err(), "{audio}");
+    }
 }

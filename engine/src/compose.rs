@@ -13,6 +13,9 @@ pub fn notes(score: &Score, tempo: &Tempo) -> Result<Vec<Note>, ScoreError> {
         ))
     };
     for part in &score.parts {
+        if part.audio.is_some() {
+            continue;
+        }
         if let Some(written) = &part.notes {
             if notes.len() + written.len() > MAX_NOTES {
                 return too_many();

@@ -6,6 +6,8 @@ import { FieldReader, type Fields, quote } from "./fields.js";
 import { readText, readYaml, relativeTo, resolveInside } from "./files.js";
 import { errorCode, type Issue, ScoreError } from "./issues.js";
 import { readScore, type Score } from "./parse.js";
+import { audioIn, type AudioReader, checkRecordings } from "./recordings.js";
+import { parseYaml } from "./yaml.js";
 
 export interface LoadedScore {
   /** The project folder, or the score's own folder when there is no project. */
@@ -13,6 +15,8 @@ export interface LoadedScore {
   /** The score file, relative to `root`. */
   file: string;
   score: Score;
+  /** Reads the recordings that the score names. Give it to `renderScore`. */
+  audio: AudioReader;
   warnings: Issue[];
 }
 
@@ -69,5 +73,10 @@ export async function loadScore(input: string): Promise<LoadedScore> {
   const text = await readText(absolute, () => new ScoreError([{ code: "SCORE_INVALID", ...tooLarge }]));
   const engine = await loadEngine();
   const score = readScore(text, file, (formulas) => checkFormulas(engine, formulas));
-  return { root, file, score, warnings: [] };
+  if (score.parts.some((part) => part.audio)) {
+    const reader = new FieldReader("SCORE_INVALID", file, parseYaml(text, file, "SCORE_INVALID").lineOf);
+    await checkRecordings(root, score, reader);
+    if (reader.issues.length) throw new ScoreError(reader.issues);
+  }
+  return { root, file, score, audio: audioIn(root), warnings: [] };
 }
