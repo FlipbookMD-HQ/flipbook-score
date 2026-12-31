@@ -144,9 +144,8 @@ impl Memory {
             let head = take(8)?.try_into().map_err(|_| invalid())?;
             let count = usize::try_from(u64::from_le_bytes(head)).map_err(|_| invalid())?;
             let data = take(count.checked_mul(8).ok_or_else(invalid)?)?;
-            let values = data.chunks_exact(8);
-            let values = values.map(|v| f64::from_le_bytes(v.try_into().unwrap_or_default()));
-            let values: Vec<f64> = values.collect();
+            let (values, _) = data.as_chunks::<8>();
+            let values: Vec<f64> = values.iter().map(|v| f64::from_le_bytes(*v)).collect();
             let fits = match effect.kind {
                 Kind::Filter { .. } => count == 2,
                 Kind::Echo { .. } => true,
