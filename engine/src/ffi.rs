@@ -147,6 +147,15 @@ pub unsafe extern "C" fn score_formulas(input: *const u8, length: usize) -> *con
     Box::leak(Box::new(Output::new(0, &errors)))
 }
 
+/// A note of a plan also says where it is in beats, so it can be written down as it is.
+#[derive(Serialize)]
+struct Planned<'a> {
+    #[serde(flatten)]
+    note: &'a Note,
+    beat: f64,
+    length: f64,
+}
+
 /// Makes the notes and timing without any sound.
 ///
 /// # Safety
@@ -154,10 +163,19 @@ pub unsafe extern "C" fn score_formulas(input: *const u8, length: usize) -> *con
 #[no_mangle]
 pub unsafe extern "C" fn score_plan(input: *const u8, length: usize) -> *const Output {
     let output = match plan(std::slice::from_raw_parts(input, length)) {
-        Ok(plan) => Output::new(
-            0,
-            &serde_json::json!({ "notes": plan.notes, "beats": plan.beats, "beatTimes": plan.beat_times }),
-        ),
+        Ok(plan) => {
+            let notes: Vec<Planned> = (plan.notes.iter())
+                .map(|note| Planned {
+                    note,
+                    beat: note.beat,
+                    length: note.length,
+                })
+                .collect();
+            Output::new(
+                0,
+                &serde_json::json!({ "notes": notes, "beats": plan.beats, "beatTimes": plan.beat_times }),
+            )
+        }
         Err(error) => Output::new(1, &error),
     };
     Box::leak(Box::new(output))

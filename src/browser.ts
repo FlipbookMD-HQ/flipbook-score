@@ -13,6 +13,8 @@ export {
   type Melody,
   type Mode,
   MAX_EFFECTS,
+  MAX_WRITTEN,
+  NO_RULES,
   MODES,
   parseNote,
   type Part,
@@ -21,6 +23,7 @@ export {
   type Sound,
   type TempoPoint,
   type Value,
+  type WrittenNote,
 } from "./parse.js";
 
 /** Samples per second of everything the engine plays. */
@@ -29,8 +32,15 @@ export const SAMPLE_RATE = 48_000;
 /** Either a score, or everything that is wrong with it. */
 export type Parsed = { score: Score; issues: [] } | { score: null; issues: Issue[] };
 
+/** A note with its place in beats, so that it can be written down as it is. */
+export interface PlannedNote extends Note {
+  beat: number;
+  /** Beats until the key is released, also when the track ends before that. */
+  length: number;
+}
+
 export interface Plan {
-  notes: Note[];
+  notes: PlannedNote[];
   /** Seconds of every whole beat. */
   beatTimes: number[];
   /** The beat where the track ends. */
@@ -121,7 +131,7 @@ export async function createEngine(wasm: BufferSource): Promise<Engine> {
     parse: (text, file = "score") => parse(text, file, (formulas) => checkFormulas(module, formulas)),
     plan(score) {
       const answer = call(module, "score_plan", score).answer as {
-        notes: Note[];
+        notes: PlannedNote[];
         beats: number;
         beatTimes: number[];
       };
