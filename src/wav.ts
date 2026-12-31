@@ -7,7 +7,8 @@ const RATE = 48_000;
 export const MAX_AUDIO_SECONDS = 300;
 export const MAX_AUDIO_BYTES = 100_000_000;
 
-type Problem = Pick<Issue, "message" | "hint">;
+/** `damaged` means that another format would not help: the file itself has a problem. */
+type Problem = Pick<Issue, "message" | "hint"> & { damaged?: boolean };
 export type Recording =
   { samples: Float32Array<ArrayBuffer>; problem: null } | { samples: null; problem: Problem };
 
@@ -46,7 +47,10 @@ export interface WavLayout {
 }
 export type WavInspection = { layout: WavLayout; problem: null } | { layout: null; problem: Problem };
 
-const refuse = (message: string, hint = SAVE) => ({ layout: null, problem: { message, hint } });
+const refuse = (message: string, hint = SAVE) => ({
+  layout: null,
+  problem: { message, hint, ...(hint === DAMAGED ? { damaged: true } : {}) },
+});
 const viewOf = (bytes: ArrayBuffer | Uint8Array) =>
   ArrayBuffer.isView(bytes)
     ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
