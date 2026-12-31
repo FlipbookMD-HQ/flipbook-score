@@ -1,5 +1,5 @@
 // Reads and plays scores in a browser. Nothing here, or in what it imports, may use Node.
-import { call, checkFormulas, type Note } from "./call.js";
+import { call, callEffects, checkFormulas, type Note } from "./call.js";
 import { type Issue, ScoreError } from "./issues.js";
 import { readScore, type Score } from "./parse.js";
 
@@ -7,10 +7,12 @@ export type { Note } from "./call.js";
 export type { Issue, IssueCode } from "./issues.js";
 export {
   type Block,
+  type Effect,
   type Envelope,
   FILTERS,
   type Melody,
   type Mode,
+  MAX_EFFECTS,
   MODES,
   parseNote,
   type Part,
@@ -51,6 +53,12 @@ export interface Section {
   power: number[];
 }
 
+/** A section with the part's effects. */
+export interface EffectSection extends Section {
+  /** What the effects still hold. Give it back with the next section. */
+  memory: Uint8Array;
+}
+
 /** The engine. Its calls take a while and block, so run them in a worker. */
 export interface Engine {
   /** Reads a score file's text, with the same checks and messages as the command line. */
@@ -59,11 +67,29 @@ export interface Engine {
   plan(score: Score): Plan;
   /**
    * A stretch of one part, from the sample `from` up to `to`. It takes as long as its own length,
-   * not the track's, and has the same samples as the whole part. `from` must be a multiple of
+   * not the track's, and has the same samples as the whole part. With effects it takes longer, and is
+   * the same within -90 dB. `from` must be a multiple of
    * `SECTION_STEP`. Throws `ScoreError` when, for example, a formula divides by zero while a note
    * plays.
    */
   renderSection(score: Score, id: string, from: number, to: number): Section;
+  /**
+   * The latest sample from which a part's effects can start and still sound right at `from`. It is
+   * `from` itself for a part without effects.
+   */
+  effectsStart(score: Score, id: string, from: number): number;
+  /**
+   * Adds a part's effects to its own sound, which was made without them and starts at the sample
+   * `from`. With the `memory` of the section before it, the result has the same samples as the
+   * whole part. So a changed effect does not need the part's own sound again.
+   */
+  renderEffects(
+    score: Score,
+    id: string,
+    from: number,
+    samples: Float32Array,
+    memory?: Uint8Array,
+  ): EffectSection;
   /** One note, to try a sound. `duration` is the seconds until the key is released. */
   renderNote(
     score: Score,
@@ -104,6 +130,12 @@ export async function createEngine(wasm: BufferSource): Promise<Engine> {
     renderSection(score, part, from, to) {
       const { answer, left } = call(module, "score_solo", { score, part, section: [from, to] });
       return { samples: left, ...(answer as Pick<Section, "peak" | "power">) };
+    },
+    effectsStart: (score, part, from) =>
+      call(module, "score_effects_start", { score, part, from }).answer as number,
+    renderEffects(score, part, from, samples, memory = new Uint8Array()) {
+      const { answer, left, midi } = callEffects(module, { score, part, from }, samples, memory);
+      return { samples: left, memory: midi, ...(answer as Pick<Section, "peak" | "power">) };
     },
     renderNote: (score, sound, note) => call(module, "score_solo", { score, note: { sound, ...note } }).left,
   };

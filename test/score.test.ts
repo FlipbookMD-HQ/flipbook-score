@@ -184,6 +184,40 @@ describe("score files", () => {
     expect(found[0]).toMatchObject({ path: `parts[0].${field}`, hint: expect.stringContaining(hint) });
   });
 
+  it("reads a part's effects in order, with defaults", async () => {
+    const effects = (list: string) => load(yaml().replace("- id: lead", `- id: lead\n    effects: ${list}`));
+    const { score } = await effects(
+      "[{ kind: echo, time: 0.75 }, { kind: filter, cutoff: 900 }, { kind: reverb, bypass: true }]",
+    );
+    expect(score.parts[0]!.effects).toEqual([
+      { kind: "echo", time: 0.75, feedback: 0.4, mix: 0.3 },
+      { kind: "filter", type: "low", cutoff: 900, q: 0.7 },
+      { kind: "reverb", size: 0.5, mix: 0.3, bypass: true },
+    ]);
+    expect((await effects("[]")).score.parts[0]).not.toHaveProperty("effects");
+  });
+
+  it("explains mistakes in effects", async () => {
+    const found = async (list: string) =>
+      (await issues(yaml().replace("- id: lead", `- id: lead\n    effects: ${list}`))).map(
+        (issue) => issue.path,
+      );
+    expect(
+      await found(
+        "[{ kind: echo, time: 5, feedback: 0.95 }, { kind: filter, q: 0 }, { kind: hall }, { kind: reverb, cutoff: 9 }]",
+      ),
+    ).toEqual([
+      "parts[0].effects[0].time",
+      "parts[0].effects[0].feedback",
+      "parts[0].effects[1].cutoff",
+      "parts[0].effects[1].q",
+      "parts[0].effects[2].kind",
+      "parts[0].effects[3].cutoff",
+    ]);
+    expect(await found(`[${"{ kind: reverb }, ".repeat(5)}]`)).toEqual(["parts[0].effects"]);
+    expect(await found("{ kind: reverb }")).toEqual(["parts[0].effects"]);
+  });
+
   it("enforces ids and the number of parts", async () => {
     const part = (id: string) =>
       `  - { id: ${id}, rhythm: { rule: steps, pattern: x }, melody: { rule: markov } }\n`;

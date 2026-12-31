@@ -11,7 +11,7 @@ export interface Note {
   velocity: number;
 }
 
-type CallName = "score_start" | "score_formulas" | "score_plan" | "score_solo";
+type CallName = "score_start" | "score_formulas" | "score_plan" | "score_solo" | "score_effects_start";
 type StepName = "score_step" | "score_finish";
 
 interface EngineExports
@@ -20,6 +20,7 @@ interface EngineExports
     Record<StepName, (render: number) => number> {
   memory: WebAssembly.Memory;
   score_alloc(length: number): number;
+  score_effects(...pointersAndLengths: number[]): number;
 }
 
 function open(module: WebAssembly.Module) {
@@ -37,12 +38,18 @@ function open(module: WebAssembly.Module) {
     const bytes = midi ? new Uint8Array(buffer, midi, midiSize).slice() : new Uint8Array();
     return { answer, left: samples(left), right: samples(right), midi: bytes };
   };
+  /** Copies bytes into the engine. Returns where they are, and how many. */
+  const give = (bytes: Uint8Array): [number, number] => {
+    const at = engine.score_alloc(bytes.length);
+    new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes);
+    return [at, bytes.length];
+  };
+  const json = (input: unknown) => give(new TextEncoder().encode(JSON.stringify(input)));
   return {
-    call(name: CallName, input: unknown) {
-      const json = new TextEncoder().encode(JSON.stringify(input));
-      const at = engine.score_alloc(json.length);
-      new Uint8Array(engine.memory.buffer, at, json.length).set(json);
-      return read(engine[name](at, json.length));
+    call: (name: CallName, input: unknown) => read(engine[name](...json(input))),
+    effects(input: unknown, samples: Float32Array, memory: Uint8Array) {
+      const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+      return read(engine.score_effects(...json(input), ...give(bytes), ...give(memory)));
     },
     step: (name: StepName, render: number) => read(engine[name](render)),
   };
@@ -51,6 +58,14 @@ function open(module: WebAssembly.Module) {
 /** Calls one engine function with JSON. Each call has its own memory, which is freed afterwards. */
 export const call = (module: WebAssembly.Module, name: Exclude<CallName, "score_start">, input: unknown) =>
   open(module).call(name, input);
+
+/** Adds a part's effects to samples. What the next stretch needs is in `midi`. */
+export const callEffects = (
+  module: WebAssembly.Module,
+  input: { score: unknown; part: string; from: number },
+  samples: Float32Array,
+  memory: Uint8Array,
+) => open(module).effects(input, samples, memory);
 
 /** Makes a track one part at a time, all in the same memory. */
 export function startTrack(module: WebAssembly.Module, score: unknown) {

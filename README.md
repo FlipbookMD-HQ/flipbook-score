@@ -43,10 +43,11 @@ Beats follow the tempo, so every part stays together. [examples/track.score.yml]
 - **Sections:** `from` and `to` say when a part starts and stops. A part without `to` plays until the track ends.
 - **Mix:** `gain` is the volume, where 1 changes nothing. `pan` goes from -1, left, to 1, right.
 - **Blocks:** `blocks: [{ from: 0, to: 16 }, { from: 24, to: 40 }]` lets a part rest and come back. Its rhythm and melody start again in every block, so it returns with the same phrase. Use it instead of `from` and `to`.
+- **Effects:** `effects: [{ kind: echo, time: 0.75 }]` adds filters, echo and reverb to a part. See [effects](docs/effects.md).
 - **Mute:** `mute: true` leaves a part out of all three exported files. A warning names it.
 - **Tempo:** a list such as `[{ beat: 0, bpm: 100 }, { beat: 16, bpm: 124, curve: linear }]`. `linear` changes gradually from the tempo before it; `step`, the default, jumps.
 
-Notes that still sound when the track ends are faded out, with a warning that names the parts.
+Notes that still sound when the track ends are faded out, with a warning that names the parts. So are echoes and reverb.
 
 ### Export
 

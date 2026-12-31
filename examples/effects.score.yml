@@ -1,0 +1,26 @@
+# A bell with echo and reverb over a dark bass. Listen for the echoes when the tempo rises.
+version: 1
+seed: 12
+duration: 16
+scale: { root: A2, mode: minor_pentatonic }
+tempo:
+  - { beat: 0, bpm: 90 }
+  - { beat: 12, bpm: 110, curve: linear }
+sounds:
+  bell: { kind: fm, ratio: 3.5, index: "4 * exp(-5 * t)", envelope: { decay: 1.2, sustain: 0 } }
+parts:
+  - id: bell
+    sound: bell
+    to: 14
+    gain: 0.8
+    rhythm: { rule: euclidean, pulses: 3, steps: 16, step: 0.5 }
+    melody: { rule: markov, octave: 2, octaves: 1 }
+    effects:
+      - { kind: echo, time: 0.75, feedback: 0.45, mix: 0.35 }
+      - { kind: reverb, size: 0.5, mix: 0.3 }
+  - id: bass
+    to: 20
+    rhythm: { rule: steps, pattern: "x..x..x.", step: 0.5 }
+    melody: { rule: markov, octave: -1, octaves: 1 }
+    effects:
+      - { kind: filter, cutoff: 400, q: 1.5 }

@@ -1,4 +1,4 @@
-use crate::effects;
+use crate::effects::{self, Memory};
 use crate::random::Random;
 use crate::score::{Note, Part, Score};
 use crate::sound::{Instrument, Voice};
@@ -34,6 +34,8 @@ pub struct Audio {
     pub gain: f64,
     /// The parts with notes that had to be faded out because the track ended.
     pub trimmed: Vec<String>,
+    /// The parts with effects that still sounded when the track ended, and were faded out.
+    pub ringing: Vec<String>,
     pub energy: Energy,
 }
 
@@ -79,7 +81,7 @@ impl<'a> Stage<'a> {
             let own = notes.iter().filter(|note| note.part == part.id).collect();
             channels.push(Channel::new(part, instrument, own));
         }
-        let frames = (score.duration * SAMPLE_RATE as f64).round() as usize;
+        let frames = frames(score);
         let stage = Self {
             score,
             tempo,
@@ -222,15 +224,78 @@ pub fn render_section(
     let effects = &channel.part.effects;
     // Effects remember what came before, so they start earlier. The extra sound is dropped.
     let extra = effects::reach(effects, range.start, tempo);
-    let mut own = vec![0.0f64; extra + end - range.start];
-    stage.play(channel, range.start - extra, &mut own)?;
-    effects::apply(effects, range.start - extra, tempo, &mut own);
-    own.drain(..extra);
-    Ok(Section {
-        peak: own.iter().fold(0.0, |max, v| v.abs().max(max)),
-        power: strength(own.len(), |i| own[i] * own[i]),
-        samples: own.into_iter().map(|v| v as f32).collect(),
-    })
+    let first = range.start - extra;
+    let mut own = vec![0.0f64; end - first];
+    stage.play(channel, first, &mut own)?;
+    if effects::is_active(effects) {
+        effects::apply(effects, &mut Memory::default(), first, tempo, &mut own);
+        effects::fade_end(first, stage.frames, &mut own);
+        own.drain(..extra);
+    }
+    Ok(Section::new(own))
+}
+
+impl Section {
+    fn new(own: Vec<f64>) -> Self {
+        Self {
+            peak: own.iter().fold(0.0, |max, v| v.abs().max(max)),
+            power: strength(own.len(), |i| own[i] * own[i]),
+            samples: own.into_iter().map(|v| v as f32).collect(),
+        }
+    }
+}
+
+/// Where to begin so that the effects of a part sound right at `start`: at the earliest there, and
+/// at the latest at the start of the track.
+pub fn effects_start(
+    score: &Score,
+    tempo: &Tempo,
+    id: &str,
+    start: usize,
+) -> Result<usize, ScoreError> {
+    Ok(start - effects::reach(&part(score, id)?.effects, start, tempo))
+}
+
+/// Adds a part's effects to a stretch of its sound that starts at the frame `first`. `memory` is
+/// what the stretch before it returned, or empty.
+pub fn play_effects(
+    score: &Score,
+    tempo: &Tempo,
+    id: &str,
+    first: usize,
+    samples: &[f32],
+    memory: &[u8],
+) -> Result<(Section, Vec<u8>), ScoreError> {
+    let effects = &part(score, id)?.effects;
+    let frames = frames(score);
+    if first + samples.len() > frames {
+        return Err(ScoreError::score(
+            "The sound is longer than the track.",
+            "End inside the track.",
+        ));
+    }
+    let mut memory = Memory::from_bytes(memory, effects)?;
+    let mut own: Vec<f64> = samples.iter().map(|v| f64::from(*v)).collect();
+    if effects::is_active(effects) {
+        effects::apply(effects, &mut memory, first, tempo, &mut own);
+        effects::fade_end(first, frames, &mut own);
+    }
+    Ok((Section::new(own), memory.to_bytes()))
+}
+
+fn part<'a>(score: &'a Score, id: &str) -> Result<&'a Part, ScoreError> {
+    score
+        .parts
+        .iter()
+        .find(|part| part.id == id)
+        .ok_or_else(|| {
+            let message = format!("The part {id:?} does not exist.");
+            ScoreError::score(message, "Use the id of a part.")
+        })
+}
+
+fn frames(score: &Score) -> usize {
+    (score.duration * SAMPLE_RATE as f64).round() as usize
 }
 
 /// Plays one note until its release ends, in mono.
@@ -264,6 +329,7 @@ pub struct Mixer<'a> {
     right: Vec<f64>,
     own: Vec<f64>,
     trimmed: Vec<String>,
+    ringing: Vec<String>,
     energy: BTreeMap<String, Vec<f64>>,
 }
 
@@ -283,6 +349,7 @@ impl<'a> Mixer<'a> {
             right: vec![0.0; frames],
             own: vec![0.0; frames],
             trimmed: Vec::new(),
+            ringing: Vec::new(),
             energy: BTreeMap::new(),
         })
     }
@@ -299,7 +366,16 @@ impl<'a> Mixer<'a> {
         if self.stage.play(channel, 0, own)? && heard {
             self.trimmed.push(channel.part.id.clone());
         }
-        effects::apply(&channel.part.effects, 0, self.stage.tempo, own);
+        let effects = &channel.part.effects;
+        if effects::is_active(effects) {
+            let (tempo, frames) = (self.stage.tempo, self.stage.frames);
+            let mut memory = Memory::default();
+            effects::apply(effects, &mut memory, 0, tempo, own);
+            effects::fade_end(0, frames, own);
+            if heard && effects::rings(effects, memory, frames, tempo) {
+                self.ringing.push(channel.part.id.clone());
+            }
+        }
         for (i, value) in own.iter().enumerate() {
             self.left[i] += value * channel.left;
             self.right[i] += value * channel.right;
@@ -324,6 +400,7 @@ impl<'a> Mixer<'a> {
         let finish = |side: Vec<f64>| side.into_iter().map(|v| (v * gain) as f32).collect();
         Audio {
             trimmed: self.trimmed,
+            ringing: self.ringing,
             energy: Energy {
                 rate: ENERGY_RATE,
                 mix: relative(mix),

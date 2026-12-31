@@ -95,6 +95,48 @@ describe("the browser entry", () => {
     },
   );
 
+  // As Studio does: the part's own sound is kept, and the effects go on from section to section.
+  it("adds effects to a part's own sound, like the track", async () => {
+    const effects = `
+    effects:
+      - { kind: filter, type: high, cutoff: 300 }
+      - { kind: echo, time: 0.75, feedback: 0.7 }
+      - { kind: reverb, size: 0.3 }`;
+    const score = read(yaml({ duration: "30" }).replace("- id: lead", `- id: lead${effects}`));
+    const track = await renderScore(score);
+    const [part] = score.parts;
+    const plain = { ...score, parts: [{ ...part!, effects: [] }] };
+    const size = 240 * SECTION_STEP;
+    const own = (from: number) => engine.renderSection(plain, "lead", from, from + size).samples;
+    const difference = (from: number, samples: Float32Array) =>
+      20 * Math.log10(samples.reduce((m, v, i) => Math.max(m, Math.abs(v - track.left[from + i]!)), 1e-12));
+
+    let memory: Uint8Array | undefined;
+    const power: number[] = [];
+    for (let from = 0; from < track.left.length; from += size) {
+      const section = engine.renderEffects(score, "lead", from, own(from), memory);
+      ({ memory } = section);
+      power.push(...section.power);
+      expect(difference(from, section.samples)).toBeLessThan(-120);
+    }
+    const most = Math.max(...power);
+    expect(power.map((v) => Math.round((v / most) * 1000) / 1000)).toEqual(track.timing.energy.parts.lead);
+
+    // After a jump there is no memory, so the effects start earlier.
+    const place = 6 * size;
+    const start = engine.effectsStart(score, "lead", place);
+    expect(start).toBeLessThan(place);
+    expect(start).toBeGreaterThan(0);
+    expect(engine.effectsStart(plain, "lead", place)).toBe(place);
+    memory = undefined;
+    for (let from = Math.floor(start / size) * size; from <= place; from += size) {
+      const section = engine.renderEffects(score, "lead", from, own(from), memory);
+      ({ memory } = section);
+      if (from === place) expect(difference(from, section.samples)).toBeLessThan(-90);
+    }
+    expect(() => engine.renderEffects(score, "lead", 0, own(0), new Uint8Array(5))).toThrow(/memory/);
+  });
+
   it("measures a section like the track", async () => {
     const score = read(await fs.readFile(at("examples/track.score.yml"), "utf8"));
     const { timing } = await renderScore(score);
